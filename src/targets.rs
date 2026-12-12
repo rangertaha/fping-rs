@@ -171,10 +171,15 @@ pub fn resolve(name: &str, family: Family) -> Result<(IpAddr, u32), String> {
         return if wanted(&addr) {
             Ok((addr, 0))
         } else {
-            Err("address family does not match -4/-6".into())
+            Err("Address family for hostname not supported".into())
         };
     }
-    let addrs = (name, 0).to_socket_addrs().map_err(|e| e.to_string())?;
+    let addrs = (name, 0).to_socket_addrs().map_err(|e| {
+        let msg = e.to_string();
+        msg.strip_prefix("failed to lookup address information: ")
+            .map(str::to_string)
+            .unwrap_or(msg)
+    })?;
     addrs
         .filter(|a| wanted(&a.ip()))
         .map(|a| match a {
