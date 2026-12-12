@@ -1,0 +1,59 @@
+name: Bug report
+description: Something doesn't work as expected
+labels: [bug]
+body:
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: Output of `fping-rs --version`
+      placeholder: fping-rs 0.1.0
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: OS and distro
+      placeholder: Debian 13, kernel 6.12
+    validations:
+      required: true
+  - type: dropdown
+    id: install
+    attributes:
+      label: Install method
+      options:
+        - .deb
+        - .rpm
+        - cargo install
+        - built from source
+        - musl tarball
+    validations:
+      required: true
+  - type: textarea
+    id: privileges
+    attributes:
+      label: Privileges
+      description: Output of `sysctl net.ipv4.ping_group_range` and `getcap $(which fping-rs)`, and whether you run it as root
+      render: text
+  - type: textarea
+    id: command
+    attributes:
+      label: Command
+      description: The exact command you ran. Replace addresses you don't want to share.
+      render: shell
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected output
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual output
+      description: Include stderr and the exit code (`echo $?`)
+      render: text
+    validations:
+      required: true
