@@ -225,6 +225,28 @@ fn json_unknown_targets_and_filters() {
     assert_eq!(v["targets"].as_array().unwrap().len(), 1);
 }
 
+/// A failed write of the results is a system error, even when nothing was
+/// pinged because no target resolved.
+#[test]
+fn json_write_error_exit_4() {
+    let full = std::fs::OpenOptions::new()
+        .write(true)
+        .open("/dev/full")
+        .unwrap();
+    let o = Command::new(BIN)
+        .args(["--json", "-4", "::1"])
+        .stdin(Stdio::null())
+        .stdout(full)
+        .output()
+        .unwrap();
+    assert_eq!(o.status.code(), Some(4));
+    assert!(
+        stderr(&o).starts_with("fping-rs: writing output: No space left on device"),
+        "{}",
+        stderr(&o)
+    );
+}
+
 #[test]
 fn help_exits_0() {
     let o = run(&["--help"]);

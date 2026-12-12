@@ -130,4 +130,33 @@ mod tests {
         assert!(s.stop_requested());
         assert!(s.stop_requested());
     }
+
+    /// A caught signal sets its flag and wakes a poll that is already
+    /// waiting or about to wait. The only test that touches the handlers.
+    #[test]
+    fn caught_signals_set_flags_and_wake_poll() {
+        use std::time::{Duration, Instant};
+        assert_eq!(wake_fd(), None);
+        install().unwrap();
+        let fd = wake_fd().unwrap();
+        // SAFETY: raise(3) only delivers the signal to this thread.
+        unsafe { libc::raise(libc::SIGQUIT) };
+        assert!(RECEIVED.take_snapshot());
+        assert!(!RECEIVED.stop_requested());
+        // The byte the handler wrote ends the poll at once and is drained.
+        let start = Instant::now();
+        crate::engine::poll(&mut [], Duration::from_secs(10)).unwrap();
+        assert!(start.elapsed() < Duration::from_secs(5));
+        let start = Instant::now();
+        crate::engine::poll(&mut [], Duration::from_millis(30)).unwrap();
+        assert!(start.elapsed() >= Duration::from_millis(25));
+        unsafe { libc::raise(libc::SIGINT) };
+        assert!(RECEIVED.stop_requested());
+        restore();
+        // Default actions again, so SIGINT isn't raised a second time here.
+        let mut old: libc::sigaction = unsafe { std::mem::zeroed() };
+        unsafe { libc::sigaction(libc::SIGINT, std::ptr::null(), &mut old) };
+        assert_eq!(old.sa_sigaction, libc::SIG_DFL);
+        assert_eq!(wake_fd(), Some(fd));
+    }
 }
