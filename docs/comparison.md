@@ -1,6 +1,6 @@
 # Compared with fping
 
-[`scripts/compare.sh`](https://github.com/rangertaha/fping-rs/blob/main/scripts/compare.sh) (or `make compare`) runs fping 5.1 and fping-rs with the same arguments and compares stdout, stderr and exit codes, with timings masked. It runs both inside a throwaway network namespace, so only loopback and TEST-NET-1 (routed to a dummy interface) are used. Last run: 13 cases the same, 2 known differences.
+[`scripts/compare.sh`](https://github.com/rangertaha/fping-rs/blob/main/scripts/compare.sh) (or `make compare`) runs fping 5.1 and fping-rs with the same arguments and compares stdout, stderr and exit codes, with timings masked. It runs both inside a throwaway network namespace, so only loopback and TEST-NET-1 (routed to a dummy interface) are used. Last run: 14 cases the same, 2 known differences.
 
 ```
 127.0.0.1 ::1 localhost                          exit 0/0  same

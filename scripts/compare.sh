@@ -83,7 +83,9 @@ run_case "-e 127.0.0.1"
 run_case "-A localhost"
 run_case "-g 127.0.0.0/30"
 run_case "-g 127.0.0.1 127.0.0.4"
-(cd "$tmp" && run_case "-f hosts")
+# Not in a subshell, so the counters are kept.
+cd "$tmp" && run_case "-f hosts"
+cd "$OLDPWD" || exit 2
 run_case "-a -t 50 -r 0 127.0.0.1 192.0.2.1"
 run_case "-u -t 50 -r 0 127.0.0.1 192.0.2.1"
 run_case "-t 50 -r 1 127.0.0.1 192.0.2.1"
