@@ -148,10 +148,13 @@ fn span(first: u128, last: u128, make: impl Fn(u128) -> IpAddr) -> Result<Vec<Ip
 }
 
 /// Reads one target per line. Blank lines and `#` comments are skipped.
+/// A line that isn't UTF-8 becomes a name that won't resolve, instead of
+/// failing the whole list.
 pub fn read_list(reader: impl BufRead) -> std::io::Result<Vec<String>> {
     let mut out = Vec::new();
-    for line in reader.lines() {
+    for line in reader.split(b'\n') {
         let line = line?;
+        let line = String::from_utf8_lossy(&line);
         let line = line.split('#').next().unwrap_or("").trim();
         if let Some(word) = line.split_whitespace().next() {
             out.push(word.to_string());
@@ -278,6 +281,13 @@ mod tests {
         let input = "127.0.0.1\n\n# comment\n  ::1   extra\nlocalhost # trailing\n";
         let list = read_list(input.as_bytes()).unwrap();
         assert_eq!(list, vec!["127.0.0.1", "::1", "localhost"]);
+    }
+
+    #[test]
+    fn list_with_invalid_utf8_keeps_other_lines() {
+        let input: &[u8] = b"127.0.0.1\r\n\xff\xfe\n127.0.0.2\n";
+        let list = read_list(input).unwrap();
+        assert_eq!(list, vec!["127.0.0.1", "\u{fffd}\u{fffd}", "127.0.0.2"]);
     }
 
     #[test]
