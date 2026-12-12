@@ -16,8 +16,13 @@ fn ms_f(d: Option<Duration>) -> Value {
     }
 }
 
-pub fn alive_line(name: &str, mac: Option<&[u8; 6]>, rtt: Option<Duration>) -> String {
-    let mut s = format!("{name} is alive");
+/// With `bare` (the -a filter) only the name is printed, so the list is easy to reuse.
+pub fn alive_line(name: &str, bare: bool, mac: Option<&[u8; 6]>, rtt: Option<Duration>) -> String {
+    let mut s = if bare {
+        name.to_string()
+    } else {
+        format!("{name} is alive")
+    };
     if let Some(mac) = mac {
         s += &format!(" [{}]", format_mac(mac));
     }
@@ -50,10 +55,6 @@ pub fn reply_line(
         ms(avg),
         h.loss_pct()
     )
-}
-
-pub fn timeout_line(name: &str, width: usize, ping: u32) -> String {
-    format!("{name:<width$} : [{ping}], timed out")
 }
 
 pub fn host_summary(name: &str, width: usize, h: &Host) -> String {
@@ -155,17 +156,18 @@ mod tests {
 
     #[test]
     fn lines() {
-        assert_eq!(alive_line("a", None, None), "a is alive");
+        assert_eq!(alive_line("a", false, None, None), "a is alive");
+        assert_eq!(alive_line("a", true, None, None), "a");
         assert_eq!(
             alive_line(
                 "a",
+                false,
                 Some(&[2, 0, 0, 0, 0, 1]),
                 Some(Duration::from_micros(1500))
             ),
             "a is alive [02:00:00:00:00:01] (1.500 ms)"
         );
         assert_eq!(unreachable_line("b"), "b is unreachable");
-        assert_eq!(timeout_line("b", 3, 2), "b   : [2], timed out");
     }
 
     #[test]

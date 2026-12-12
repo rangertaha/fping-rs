@@ -276,7 +276,7 @@ fn run(cli: Cli) -> Result<u8> {
     };
 
     let counts = Counts {
-        targets: hosts.len() + unknown.len(),
+        targets: hosts.len(),
         alive: hosts.iter().filter(|h| h.alive()).count(),
         unreachable: hosts.iter().filter(|h| !h.alive()).count(),
         unknown: unknown.len(),
@@ -301,6 +301,9 @@ fn run(cli: Cli) -> Result<u8> {
     } else {
         if cli.count.is_some() {
             let width = name_width(&hosts);
+            if !cli.quiet {
+                eprintln!();
+            }
             for h in hosts.iter().filter(|h| shown(h)) {
                 eprintln!("{}", output::host_summary(&h.name, width, h));
             }
@@ -318,6 +321,14 @@ fn run(cli: Cli) -> Result<u8> {
     } else {
         0
     })
+}
+
+// "Network is unreachable (os error 101)" -> "Network is unreachable"
+fn strip_os_error(msg: &str) -> &str {
+    match msg.rfind(" (os error ") {
+        Some(i) if msg.ends_with(')') => &msg[..i],
+        _ => msg,
+    }
 }
 
 fn name_width(hosts: &[Host]) -> usize {
@@ -339,8 +350,10 @@ fn probe<T: Transport>(
         match ev {
             Event::Alive { rtt } if !cli.unreachable => {
                 let rtt = cli.elapsed.then_some(rtt);
-                println!("{}", output::alive_line(&h.name, h.mac.as_ref(), rtt));
+                let bare = cli.alive;
+                println!("{}", output::alive_line(&h.name, bare, h.mac.as_ref(), rtt));
             }
+            Event::Unreachable if cli.unreachable => println!("{}", h.name),
             Event::Unreachable if !cli.alive => {
                 println!("{}", output::unreachable_line(&h.name));
             }
@@ -350,10 +363,13 @@ fn probe<T: Transport>(
                     output::reply_line(&h.name, width, ping, bytes, rtt, h)
                 );
             }
-            Event::Timeout { ping } if !cli.quiet => {
-                println!("{}", output::timeout_line(&h.name, width, ping));
+            Event::SendError { error } => {
+                eprintln!(
+                    "{}: error while sending: {}",
+                    h.name,
+                    strip_os_error(&error)
+                )
             }
-            Event::SendError { error } => eprintln!("{}: {error}", h.name),
             _ => {}
         }
     })

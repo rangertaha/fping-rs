@@ -145,7 +145,7 @@ fn filters_and_names() {
     let o = run(&["-u", "127.0.0.1"]);
     assert_eq!(stdout(&o), "");
     let o = run(&["-a", "-A", "-4", "localhost"]);
-    assert_eq!(stdout(&o), "127.0.0.1 is alive\n");
+    assert_eq!(stdout(&o), "127.0.0.1\n");
 }
 
 #[test]
@@ -157,7 +157,7 @@ fn json_output() {
     assert_eq!(o.status.code(), Some(2));
     let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
     assert_eq!(v["mode"], "icmp");
-    assert_eq!(v["summary"]["targets"], 2);
+    assert_eq!(v["summary"]["targets"], 1);
     assert_eq!(v["summary"]["alive"], 1);
     assert_eq!(v["summary"]["unknown"], 1);
     let t = v["targets"].as_array().unwrap();
