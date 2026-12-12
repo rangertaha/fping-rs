@@ -370,3 +370,112 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod props {
+    use super::*;
+    use proptest::prelude::*;
+
+    fn host_with(rtts: &[u64], sent: u32) -> Host {
+        let mut h = Host::new("h".into(), "192.0.2.1".parse().unwrap(), 0);
+        h.sent = sent;
+        for &us in rtts {
+            h.record(Duration::from_nanos(us));
+        }
+        h
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(256))]
+
+        /// About three significant digits: 3, 2, 1 or 0 decimals by size,
+        /// and the text reads back as the value it stands for.
+        #[test]
+        fn ms_precision(ns in 0u64..10_000_000_000_000) {
+            let v = ns as f64 / 1e6;
+            let s = ms(Duration::from_nanos(ns));
+            let decimals = s.split_once('.').map_or(0, |(_, d)| d.len());
+            let want = if v < 1.0 { 3 } else if v < 10.0 { 2 } else if v < 100.0 { 1 } else { 0 };
+            prop_assert_eq!(decimals, want, "{}", s);
+            let back: f64 = s.parse().unwrap();
+            prop_assert!((back - v).abs() <= 0.5 * 10f64.powi(-(want as i32)) + 1e-9, "{} for {}", s, v);
+        }
+
+        /// min, avg and max agree with a reference worked out here; loss is
+        /// rounded down like fping.
+        #[test]
+        fn host_statistics(
+            rtts in prop::collection::vec(0u64..10_000_000_000, 1..50),
+            extra in 0u32..50,
+        ) {
+            let sent = rtts.len() as u32 + extra;
+            let h = host_with(&rtts, sent);
+            let ns = |d: Option<Duration>| d.unwrap().as_nanos() as u64;
+            prop_assert_eq!(ns(h.min), *rtts.iter().min().unwrap());
+            prop_assert_eq!(ns(h.max), *rtts.iter().max().unwrap());
+            let sum: u128 = rtts.iter().map(|&n| n as u128).sum();
+            let avg = h.avg().unwrap().as_nanos();
+            // Duration division rounds down to the nanosecond.
+            prop_assert_eq!(avg, sum / rtts.len() as u128);
+            prop_assert_eq!(h.loss_pct() as u64, extra as u64 * 100 / sent as u64);
+            prop_assert!(h.min <= h.avg() && h.avg() <= h.max);
+
+            let v = host_json(&h);
+            let json_ms = |d: Option<Duration>| (d.unwrap().as_nanos() as f64 / 1000.0).round() / 1000.0;
+            prop_assert_eq!(v["rtt_ms"]["min"].as_f64().unwrap(), json_ms(h.min));
+            prop_assert_eq!(v["rtt_ms"]["max"].as_f64().unwrap(), json_ms(h.max));
+            prop_assert_eq!(v["sent"].as_u64().unwrap(), sent as u64);
+            prop_assert_eq!(v["received"].as_u64().unwrap(), rtts.len() as u64);
+
+            let summary = host_summary("h", 1, &h);
+            let tail = format!(
+                "xmt/rcv/%loss = {}/{}/{}%, min/avg/max = {}/{}/{}",
+                sent, rtts.len(), h.loss_pct(), ms(h.min.unwrap()), ms(h.avg().unwrap()), ms(h.max.unwrap())
+            );
+            prop_assert!(summary.ends_with(&tail), "{}", summary);
+        }
+
+        /// The totals give the same numbers as one host with every reply.
+        #[test]
+        fn totals_match_hosts(rtts in prop::collection::vec(0u64..10_000_000_000, 0..50)) {
+            let mut t = Totals::default();
+            for &n in &rtts {
+                t.record(Duration::from_nanos(n));
+            }
+            prop_assert_eq!(t.received, rtts.len() as u64);
+            if rtts.is_empty() {
+                prop_assert!(t.avg().is_none() && t.min.is_none() && t.max.is_none());
+            } else {
+                let h = host_with(&rtts, rtts.len() as u32);
+                prop_assert_eq!((t.min, t.avg(), t.max), (h.min, h.avg(), h.max));
+            }
+        }
+
+        /// Names are padded to the longest one, so the " : " lines up on every
+        /// per-ping, timeout and summary line, like fping.
+        #[test]
+        fn columns_line_up(
+            names in prop::collection::vec("[a-z0-9.:-]{1,40}", 1..8),
+            ping in any::<u32>(),
+            bytes in 0usize..70000,
+            rtt in 0u64..10_000_000_000,
+        ) {
+            let width = names.iter().map(|n| n.len()).max().unwrap();
+            let h = host_with(&[rtt], 2);
+            let rtt = Duration::from_nanos(rtt);
+            for n in &names {
+                for line in [
+                    reply_line(n, width, ping, bytes, rtt, &h),
+                    timeout_line(n, width, ping, &h),
+                    host_summary(n, width, &h),
+                ] {
+                    prop_assert_eq!(line.find(" : "), Some(width), "{}", line);
+                    prop_assert!(line.starts_with(n.as_str()));
+                }
+            }
+            let line = reply_line(&names[0], width, ping, bytes, rtt, &h);
+            let rest = format!(" : [{ping}], {bytes} bytes, {} ms (", ms(rtt));
+            prop_assert!(line[width..].starts_with(&rest), "{}", line);
+        }
+    }
+}
