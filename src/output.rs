@@ -1,0 +1,218 @@
+use std::time::Duration;
+
+use serde_json::{Value, json};
+
+use crate::arp::format_mac;
+use crate::engine::{Host, Totals};
+
+pub fn ms(d: Duration) -> String {
+    format!("{:.3}", d.as_secs_f64() * 1000.0)
+}
+
+fn ms_f(d: Option<Duration>) -> Value {
+    match d {
+        Some(d) => json!((d.as_secs_f64() * 1_000_000.0).round() / 1000.0),
+        None => Value::Null,
+    }
+}
+
+pub fn alive_line(name: &str, mac: Option<&[u8; 6]>, rtt: Option<Duration>) -> String {
+    let mut s = format!("{name} is alive");
+    if let Some(mac) = mac {
+        s += &format!(" [{}]", format_mac(mac));
+    }
+    if let Some(rtt) = rtt {
+        s += &format!(" ({} ms)", ms(rtt));
+    }
+    s
+}
+
+pub fn unreachable_line(name: &str) -> String {
+    format!("{name} is unreachable")
+}
+
+pub fn reply_line(
+    name: &str,
+    width: usize,
+    ping: u32,
+    bytes: usize,
+    rtt: Duration,
+    h: &Host,
+) -> String {
+    let avg = h.avg().unwrap_or_default();
+    let mac = h
+        .mac
+        .map(|m| format!(" [{}]", format_mac(&m)))
+        .unwrap_or_default();
+    format!(
+        "{name:<width$} : [{ping}], {bytes} bytes, {} ms ({} avg, {}% loss){mac}",
+        ms(rtt),
+        ms(avg),
+        h.loss_pct()
+    )
+}
+
+pub fn timeout_line(name: &str, width: usize, ping: u32) -> String {
+    format!("{name:<width$} : [{ping}], timed out")
+}
+
+pub fn host_summary(name: &str, width: usize, h: &Host) -> String {
+    let mut s = format!(
+        "{name:<width$} : xmt/rcv/%loss = {}/{}/{}%",
+        h.sent,
+        h.received,
+        h.loss_pct()
+    );
+    if let (Some(min), Some(avg), Some(max)) = (h.min, h.avg(), h.max) {
+        s += &format!(", min/avg/max = {}/{}/{}", ms(min), ms(avg), ms(max));
+    }
+    s
+}
+
+#[derive(Debug, Default, Clone)]
+pub struct Counts {
+    pub targets: usize,
+    pub alive: usize,
+    pub unreachable: usize,
+    pub unknown: usize,
+}
+
+pub fn stats(c: &Counts, t: &Totals, probe: &str) -> String {
+    let avg = (t.received > 0).then(|| t.sum / t.received as u32);
+    let mut lines = vec![
+        format!("{:>8} targets", c.targets),
+        format!("{:>8} alive", c.alive),
+        format!("{:>8} unreachable", c.unreachable),
+        format!("{:>8} unknown addresses", c.unknown),
+        String::new(),
+        format!("{:>8} timeouts (waiting for response)", t.timeouts),
+        format!("{:>8} {probe} requests sent", t.sent),
+        format!("{:>8} {probe} replies received", t.received),
+        String::new(),
+    ];
+    let rtt = |d: Option<Duration>| d.map(ms).unwrap_or_else(|| "-".into());
+    lines.push(format!("{:>8} ms (min round trip time)", rtt(t.min)));
+    lines.push(format!("{:>8} ms (avg round trip time)", rtt(avg)));
+    lines.push(format!("{:>8} ms (max round trip time)", rtt(t.max)));
+    lines.push(format!(
+        "{:>8.3} sec (elapsed real time)",
+        t.elapsed.as_secs_f64()
+    ));
+    lines.join("\n")
+}
+
+pub fn host_json(h: &Host) -> Value {
+    let mut v = json!({
+        "target": h.name,
+        "address": h.addr.to_string(),
+        "status": if h.alive() { "alive" } else { "unreachable" },
+        "sent": h.sent,
+        "received": h.received,
+        "loss_pct": h.loss_pct(),
+        "rtt_ms": {"min": ms_f(h.min), "avg": ms_f(h.avg()), "max": ms_f(h.max)},
+    });
+    if let Some(mac) = &h.mac {
+        v["mac"] = json!(format_mac(mac));
+    }
+    if let Some(e) = &h.error {
+        v["error"] = json!(e);
+    }
+    v
+}
+
+pub fn unknown_json(name: &str, error: &str) -> Value {
+    json!({"target": name, "address": null, "status": "unknown", "error": error})
+}
+
+pub fn summary_json(c: &Counts, t: &Totals) -> Value {
+    let avg = (t.received > 0).then(|| t.sum / t.received as u32);
+    json!({
+        "targets": c.targets,
+        "alive": c.alive,
+        "unreachable": c.unreachable,
+        "unknown": c.unknown,
+        "sent": t.sent,
+        "received": t.received,
+        "timeouts": t.timeouts,
+        "rtt_ms": {"min": ms_f(t.min), "avg": ms_f(avg), "max": ms_f(t.max)},
+        "elapsed_ms": ms_f(Some(t.elapsed)),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn host() -> Host {
+        let mut h = Host::new("localhost".into(), "127.0.0.1".parse().unwrap(), 0);
+        h.sent = 4;
+        h.received = 3;
+        h.min = Some(Duration::from_micros(20));
+        h.max = Some(Duration::from_micros(60));
+        h.sum = Duration::from_micros(120);
+        h
+    }
+
+    #[test]
+    fn lines() {
+        assert_eq!(alive_line("a", None, None), "a is alive");
+        assert_eq!(
+            alive_line(
+                "a",
+                Some(&[2, 0, 0, 0, 0, 1]),
+                Some(Duration::from_micros(1500))
+            ),
+            "a is alive [02:00:00:00:00:01] (1.500 ms)"
+        );
+        assert_eq!(unreachable_line("b"), "b is unreachable");
+        assert_eq!(timeout_line("b", 3, 2), "b   : [2], timed out");
+    }
+
+    #[test]
+    fn reply_and_summary() {
+        let h = host();
+        assert_eq!(
+            reply_line("localhost", 10, 2, 64, Duration::from_micros(30), &h),
+            "localhost  : [2], 64 bytes, 0.030 ms (0.040 avg, 25% loss)"
+        );
+        assert_eq!(
+            host_summary("localhost", 9, &h),
+            "localhost : xmt/rcv/%loss = 4/3/25%, min/avg/max = 0.020/0.040/0.060"
+        );
+        let dead = Host::new("x".into(), "127.0.0.2".parse().unwrap(), 0);
+        assert_eq!(host_summary("x", 1, &dead), "x : xmt/rcv/%loss = 0/0/0%");
+    }
+
+    #[test]
+    fn json_shapes() {
+        let v = host_json(&host());
+        assert_eq!(v["status"], "alive");
+        assert_eq!(v["address"], "127.0.0.1");
+        assert_eq!(v["loss_pct"], 25);
+        assert_eq!(v["rtt_ms"]["avg"], 0.04);
+        assert!(v.get("mac").is_none());
+        let u = unknown_json("nope", "not found");
+        assert_eq!(u["status"], "unknown");
+        assert!(u["address"].is_null());
+    }
+
+    #[test]
+    fn stats_block() {
+        let c = Counts {
+            targets: 2,
+            alive: 1,
+            unreachable: 1,
+            unknown: 0,
+        };
+        let t = Totals {
+            sent: 4,
+            received: 1,
+            timeouts: 3,
+            ..Default::default()
+        };
+        let s = stats(&c, &t, "ICMP Echo");
+        assert!(s.contains("       2 targets"));
+        assert!(s.contains("       4 ICMP Echo requests sent"));
+        assert!(s.contains("       - ms (min round trip time)"));
+    }
+}

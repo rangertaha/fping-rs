@@ -1,0 +1,599 @@
+use std::cmp::Reverse;
+use std::collections::{BinaryHeap, HashMap};
+use std::io;
+use std::net::IpAddr;
+use std::time::{Duration, Instant};
+
+/// A reply from the network. ARP replies carry no sequence number.
+#[derive(Debug, Clone)]
+pub struct Reply {
+    pub from: IpAddr,
+    pub seq: Option<u16>,
+    pub bytes: usize,
+    pub mac: Option<[u8; 6]>,
+    pub at: Instant,
+}
+
+const BURST: usize = 32;
+
+pub trait Transport {
+    fn send(&mut self, addr: IpAddr, scope: u32, seq: u16) -> io::Result<()>;
+    /// Waits up to `timeout` and returns whatever replies arrived.
+    fn wait(&mut self, timeout: Duration) -> io::Result<Vec<Reply>>;
+}
+
+pub fn poll(fds: &mut [libc::pollfd], timeout: Duration) -> io::Result<()> {
+    // Round up so we don't spin on sub-millisecond waits.
+    let ms = timeout.as_micros().div_ceil(1000).min(i32::MAX as u128) as libc::c_int;
+    // SAFETY: fds is a valid slice of pollfd for the duration of the call.
+    let rc = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, ms) };
+    if rc < 0 {
+        let e = io::Error::last_os_error();
+        if e.kind() != io::ErrorKind::Interrupted {
+            return Err(e);
+        }
+    }
+    Ok(())
+}
+
+#[derive(Debug, Clone)]
+pub struct Config {
+    /// Pings per target. None means stop at the first reply (alive check).
+    pub count: Option<u32>,
+    pub period: Duration,
+    pub timeout: Duration,
+    pub retries: u32,
+    pub backoff: f64,
+    pub interval: Duration,
+}
+
+#[derive(Debug, Clone)]
+pub struct Host {
+    pub name: String,
+    pub addr: IpAddr,
+    pub scope: u32,
+    pub sent: u32,
+    pub received: u32,
+    pub min: Option<Duration>,
+    pub max: Option<Duration>,
+    pub sum: Duration,
+    pub mac: Option<[u8; 6]>,
+    pub error: Option<String>,
+    done: bool,
+    next_send: Option<Instant>,
+    next_ping: u32,
+    attempt: u32,
+    cur_timeout: Duration,
+    pending: Vec<u16>,
+}
+
+impl Host {
+    pub fn new(name: String, addr: IpAddr, scope: u32) -> Self {
+        Host {
+            name,
+            addr,
+            scope,
+            sent: 0,
+            received: 0,
+            min: None,
+            max: None,
+            sum: Duration::ZERO,
+            mac: None,
+            error: None,
+            done: false,
+            next_send: None,
+            next_ping: 0,
+            attempt: 0,
+            cur_timeout: Duration::ZERO,
+            pending: Vec::new(),
+        }
+    }
+
+    pub fn alive(&self) -> bool {
+        self.received > 0
+    }
+
+    pub fn avg(&self) -> Option<Duration> {
+        (self.received > 0).then(|| self.sum / self.received)
+    }
+
+    pub fn loss_pct(&self) -> u32 {
+        if self.sent == 0 {
+            return 0;
+        }
+        (self.sent - self.received.min(self.sent)) * 100 / self.sent
+    }
+}
+
+#[derive(Debug)]
+pub enum Event {
+    /// First reply in alive-check mode.
+    Alive {
+        rtt: Duration,
+    },
+    /// All retries timed out in alive-check mode.
+    Unreachable,
+    /// A reply in count mode.
+    Reply {
+        ping: u32,
+        bytes: usize,
+        rtt: Duration,
+    },
+    /// A ping went unanswered in count mode.
+    Timeout {
+        ping: u32,
+    },
+    SendError {
+        error: String,
+    },
+}
+
+#[derive(Debug, Default, Clone)]
+pub struct Totals {
+    pub sent: u64,
+    pub received: u64,
+    pub timeouts: u64,
+    pub min: Option<Duration>,
+    pub max: Option<Duration>,
+    pub sum: Duration,
+    pub elapsed: Duration,
+}
+
+struct Probe {
+    host: usize,
+    ping: u32,
+    sent: Instant,
+    deadline: Instant,
+}
+
+pub fn run<T: Transport>(
+    transport: &mut T,
+    hosts: &mut [Host],
+    cfg: &Config,
+    mut on_event: impl FnMut(&Host, Event),
+) -> io::Result<Totals> {
+    let start = Instant::now();
+    let mut totals = Totals::default();
+    let mut sends: BinaryHeap<Reverse<(Instant, usize)>> = BinaryHeap::new();
+    let mut deadlines: BinaryHeap<Reverse<(Instant, u16)>> = BinaryHeap::new();
+    let mut probes: HashMap<u16, Probe> = HashMap::new();
+    let mut by_addr: HashMap<IpAddr, Vec<usize>> = HashMap::new();
+    let mut next_seq: u16 = 0;
+    let mut last_send: Option<Instant> = None;
+    let mut remaining = hosts.len();
+
+    for (i, h) in hosts.iter_mut().enumerate() {
+        h.next_send = Some(start);
+        h.cur_timeout = cfg.timeout;
+        sends.push(Reverse((start, i)));
+        by_addr.entry(h.addr).or_default().push(i);
+    }
+
+    while remaining > 0 {
+        let now = Instant::now();
+
+        // Expire probes that ran past their deadline.
+        while let Some(&Reverse((deadline, seq))) = deadlines.peek() {
+            if deadline > now {
+                break;
+            }
+            deadlines.pop();
+            let Some(p) = probes.get(&seq) else { continue };
+            if p.deadline != deadline {
+                continue;
+            }
+            let p = probes.remove(&seq).unwrap();
+            let h = &mut hosts[p.host];
+            h.pending.retain(|&s| s != seq);
+            totals.timeouts += 1;
+            match cfg.count {
+                Some(count) => {
+                    on_event(h, Event::Timeout { ping: p.ping });
+                    if h.next_ping >= count && h.pending.is_empty() {
+                        h.done = true;
+                        remaining -= 1;
+                    }
+                }
+                None if h.attempt < cfg.retries => {
+                    h.attempt += 1;
+                    h.cur_timeout = h.cur_timeout.mul_f64(cfg.backoff);
+                    h.next_send = Some(now);
+                    sends.push(Reverse((now, p.host)));
+                }
+                None => {
+                    h.done = true;
+                    remaining -= 1;
+                    on_event(h, Event::Unreachable);
+                }
+            }
+        }
+
+        // Send whatever is due, keeping at least `interval` between packets.
+        // Stop after a burst so replies get read before the socket buffer fills.
+        for _ in 0..BURST {
+            while let Some(&Reverse((at, i))) = sends.peek() {
+                if hosts[i].done || hosts[i].next_send != Some(at) {
+                    sends.pop();
+                } else {
+                    break;
+                }
+            }
+            let Some(&Reverse((at, i))) = sends.peek() else {
+                break;
+            };
+            let now = Instant::now();
+            if at > now || last_send.is_some_and(|l| now < l + cfg.interval) {
+                break;
+            }
+            sends.pop();
+            while probes.contains_key(&next_seq) {
+                next_seq = next_seq.wrapping_add(1);
+            }
+            let seq = next_seq;
+            next_seq = next_seq.wrapping_add(1);
+
+            let h = &mut hosts[i];
+            h.next_send = None;
+            if let Err(e) = transport.send(h.addr, h.scope, seq) {
+                let error = e.to_string();
+                if h.error.is_none() {
+                    h.error = Some(error.clone());
+                    on_event(h, Event::SendError { error });
+                }
+            }
+            let sent = Instant::now();
+            last_send = Some(sent);
+            h.sent += 1;
+            totals.sent += 1;
+            let ping = h.next_ping;
+            let timeout = match cfg.count {
+                Some(count) => {
+                    h.next_ping += 1;
+                    if h.next_ping < count {
+                        let next = at + cfg.period;
+                        h.next_send = Some(next);
+                        sends.push(Reverse((next, i)));
+                    }
+                    cfg.timeout
+                }
+                None => h.cur_timeout,
+            };
+            let deadline = sent + timeout;
+            h.pending.push(seq);
+            probes.insert(
+                seq,
+                Probe {
+                    host: i,
+                    ping,
+                    sent,
+                    deadline,
+                },
+            );
+            deadlines.push(Reverse((deadline, seq)));
+        }
+
+        if remaining == 0 {
+            break;
+        }
+
+        // Sleep until the next send or deadline, unless replies arrive first.
+        let now = Instant::now();
+        let mut wake = deadlines.peek().map(|r| r.0.0);
+        if let Some(&Reverse((at, _))) = sends.peek() {
+            let at = match last_send {
+                Some(l) => at.max(l + cfg.interval),
+                None => at,
+            };
+            wake = Some(wake.map_or(at, |w| w.min(at)));
+        }
+        let wait = wake.map_or(Duration::from_millis(10), |w| {
+            w.saturating_duration_since(now)
+        });
+
+        for reply in transport.wait(wait)? {
+            let seq = match reply.seq {
+                Some(seq) => seq,
+                None => {
+                    // Match by address to the oldest outstanding probe.
+                    let found = by_addr.get(&reply.from).and_then(|list| {
+                        list.iter().find_map(|&i| hosts[i].pending.first().copied())
+                    });
+                    match found {
+                        Some(seq) => seq,
+                        None => continue,
+                    }
+                }
+            };
+            let Some(p) = probes.get(&seq) else { continue };
+            if !same_addr(hosts[p.host].addr, reply.from) {
+                continue;
+            }
+            let p = probes.remove(&seq).unwrap();
+            let rtt = reply.at.saturating_duration_since(p.sent);
+            let h = &mut hosts[p.host];
+            h.pending.retain(|&s| s != seq);
+            h.received += 1;
+            h.sum += rtt;
+            h.min = Some(h.min.map_or(rtt, |m| m.min(rtt)));
+            h.max = Some(h.max.map_or(rtt, |m| m.max(rtt)));
+            if reply.mac.is_some() {
+                h.mac = reply.mac;
+            }
+            totals.received += 1;
+            totals.sum += rtt;
+            totals.min = Some(totals.min.map_or(rtt, |m| m.min(rtt)));
+            totals.max = Some(totals.max.map_or(rtt, |m| m.max(rtt)));
+            match cfg.count {
+                Some(count) => {
+                    on_event(
+                        h,
+                        Event::Reply {
+                            ping: p.ping,
+                            bytes: reply.bytes,
+                            rtt,
+                        },
+                    );
+                    if h.next_ping >= count && h.pending.is_empty() {
+                        h.done = true;
+                        remaining -= 1;
+                    }
+                }
+                None => {
+                    for s in h.pending.drain(..) {
+                        probes.remove(&s);
+                    }
+                    h.next_send = None;
+                    h.done = true;
+                    remaining -= 1;
+                    on_event(h, Event::Alive { rtt });
+                }
+            }
+        }
+    }
+
+    totals.elapsed = start.elapsed();
+    Ok(totals)
+}
+
+// A reply to an IPv4 target can come back from the same address only, but
+// replies to ::ffff:a.b.c.d style targets show up as plain IPv4.
+fn same_addr(a: IpAddr, b: IpAddr) -> bool {
+    a == b || a.to_canonical() == b.to_canonical()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::{HashSet, VecDeque};
+
+    /// Answers instantly for addresses in `alive`, after `drop_first` sends are lost.
+    struct Fake {
+        alive: HashSet<IpAddr>,
+        drop_first: u32,
+        use_seq: bool,
+        queue: VecDeque<Reply>,
+        sends: Vec<(IpAddr, u16, Instant)>,
+        fail: HashSet<IpAddr>,
+    }
+
+    impl Fake {
+        fn new(alive: &[&str]) -> Self {
+            Fake {
+                alive: alive.iter().map(|s| s.parse().unwrap()).collect(),
+                drop_first: 0,
+                use_seq: true,
+                queue: VecDeque::new(),
+                sends: Vec::new(),
+                fail: HashSet::new(),
+            }
+        }
+    }
+
+    impl Transport for Fake {
+        fn send(&mut self, addr: IpAddr, _scope: u32, seq: u16) -> io::Result<()> {
+            self.sends.push((addr, seq, Instant::now()));
+            if self.fail.contains(&addr) {
+                return Err(io::Error::other("network is unreachable"));
+            }
+            if self.drop_first > 0 {
+                self.drop_first -= 1;
+                return Ok(());
+            }
+            if self.alive.contains(&addr) {
+                self.queue.push_back(Reply {
+                    from: addr,
+                    seq: self.use_seq.then_some(seq),
+                    bytes: 64,
+                    mac: (!self.use_seq).then_some([2, 0, 0, 0, 0, 1]),
+                    at: Instant::now(),
+                });
+            }
+            Ok(())
+        }
+
+        fn wait(&mut self, timeout: Duration) -> io::Result<Vec<Reply>> {
+            if self.queue.is_empty() {
+                std::thread::sleep(timeout.min(Duration::from_millis(5)));
+            }
+            Ok(self.queue.drain(..).collect())
+        }
+    }
+
+    fn hosts(addrs: &[&str]) -> Vec<Host> {
+        addrs
+            .iter()
+            .map(|a| Host::new(a.to_string(), a.parse().unwrap(), 0))
+            .collect()
+    }
+
+    fn cfg(count: Option<u32>) -> Config {
+        Config {
+            count,
+            period: Duration::from_millis(20),
+            timeout: Duration::from_millis(30),
+            retries: 2,
+            backoff: 1.5,
+            interval: Duration::from_millis(1),
+        }
+    }
+
+    fn names(events: &[(String, String)], kind: &str) -> Vec<String> {
+        events
+            .iter()
+            .filter(|(_, k)| k == kind)
+            .map(|(n, _)| n.clone())
+            .collect()
+    }
+
+    fn collect(fake: &mut Fake, hs: &mut [Host], c: &Config) -> (Totals, Vec<(String, String)>) {
+        let mut events = Vec::new();
+        let totals = run(fake, hs, c, |h, e| {
+            let kind = match e {
+                Event::Alive { .. } => "alive",
+                Event::Unreachable => "unreachable",
+                Event::Reply { .. } => "reply",
+                Event::Timeout { .. } => "timeout",
+                Event::SendError { .. } => "senderror",
+            };
+            events.push((h.name.clone(), kind.to_string()));
+        })
+        .unwrap();
+        (totals, events)
+    }
+
+    #[test]
+    fn alive_and_unreachable() {
+        let mut fake = Fake::new(&["10.0.0.1"]);
+        let mut hs = hosts(&["10.0.0.1", "10.0.0.2"]);
+        let (totals, events) = collect(&mut fake, &mut hs, &cfg(None));
+        assert_eq!(names(&events, "alive"), vec!["10.0.0.1"]);
+        assert_eq!(names(&events, "unreachable"), vec!["10.0.0.2"]);
+        // One send for the live host, 1 + 2 retries for the dead one.
+        assert_eq!(hs[0].sent, 1);
+        assert_eq!(hs[1].sent, 3);
+        assert_eq!(totals.sent, 4);
+        assert_eq!(totals.received, 1);
+        assert_eq!(totals.timeouts, 3);
+    }
+
+    #[test]
+    fn retries_back_off() {
+        let mut fake = Fake::new(&[]);
+        let mut hs = hosts(&["10.0.0.9"]);
+        collect(&mut fake, &mut hs, &cfg(None));
+        let t: Vec<Instant> = fake.sends.iter().map(|s| s.2).collect();
+        assert_eq!(t.len(), 3);
+        let gap1 = t[1] - t[0];
+        let gap2 = t[2] - t[1];
+        assert!(gap1 >= Duration::from_millis(30), "{gap1:?}");
+        assert!(gap2 >= Duration::from_millis(45), "{gap2:?}");
+    }
+
+    #[test]
+    fn retry_succeeds() {
+        let mut fake = Fake::new(&["10.0.0.1"]);
+        fake.drop_first = 1;
+        let mut hs = hosts(&["10.0.0.1"]);
+        let (_, events) = collect(&mut fake, &mut hs, &cfg(None));
+        assert_eq!(names(&events, "alive"), vec!["10.0.0.1"]);
+        assert_eq!(hs[0].sent, 2);
+        assert_eq!(hs[0].received, 1);
+    }
+
+    #[test]
+    fn count_mode() {
+        let mut fake = Fake::new(&["10.0.0.1"]);
+        let mut hs = hosts(&["10.0.0.1", "10.0.0.2"]);
+        let (totals, events) = collect(&mut fake, &mut hs, &cfg(Some(3)));
+        assert_eq!(names(&events, "reply").len(), 3);
+        assert_eq!(names(&events, "timeout").len(), 3);
+        assert_eq!((hs[0].sent, hs[0].received, hs[0].loss_pct()), (3, 3, 0));
+        assert_eq!((hs[1].sent, hs[1].received, hs[1].loss_pct()), (3, 0, 100));
+        assert!(hs[0].min.unwrap() <= hs[0].avg().unwrap());
+        assert!(hs[0].avg().unwrap() <= hs[0].max.unwrap());
+        assert_eq!(totals.sent, 6);
+    }
+
+    #[test]
+    fn count_mode_respects_period() {
+        let mut fake = Fake::new(&["10.0.0.1"]);
+        let mut hs = hosts(&["10.0.0.1"]);
+        collect(&mut fake, &mut hs, &cfg(Some(3)));
+        let t: Vec<Instant> = fake.sends.iter().map(|s| s.2).collect();
+        assert!(t[1] - t[0] >= Duration::from_millis(19));
+        assert!(t[2] - t[1] >= Duration::from_millis(19));
+    }
+
+    #[test]
+    fn interval_between_sends() {
+        let mut fake = Fake::new(&["10.0.0.1", "10.0.0.2", "10.0.0.3"]);
+        let mut hs = hosts(&["10.0.0.1", "10.0.0.2", "10.0.0.3"]);
+        let mut c = cfg(None);
+        c.interval = Duration::from_millis(15);
+        collect(&mut fake, &mut hs, &c);
+        let t: Vec<Instant> = fake.sends.iter().map(|s| s.2).collect();
+        assert!(t[1] - t[0] >= Duration::from_millis(14));
+        assert!(t[2] - t[1] >= Duration::from_millis(14));
+    }
+
+    #[test]
+    fn replies_without_seq_match_by_address() {
+        let mut fake = Fake::new(&["10.0.0.1"]);
+        fake.use_seq = false;
+        let mut hs = hosts(&["10.0.0.1", "10.0.0.2"]);
+        let (_, events) = collect(&mut fake, &mut hs, &cfg(Some(2)));
+        assert_eq!(names(&events, "reply").len(), 2);
+        assert_eq!(hs[0].mac, Some([2, 0, 0, 0, 0, 1]));
+        assert_eq!(hs[1].received, 0);
+    }
+
+    #[test]
+    fn reply_from_wrong_address_is_ignored() {
+        struct Liar(Vec<Reply>);
+        impl Transport for Liar {
+            fn send(&mut self, _addr: IpAddr, _scope: u32, seq: u16) -> io::Result<()> {
+                self.0.push(Reply {
+                    from: "10.9.9.9".parse().unwrap(),
+                    seq: Some(seq),
+                    bytes: 64,
+                    mac: None,
+                    at: Instant::now(),
+                });
+                Ok(())
+            }
+            fn wait(&mut self, timeout: Duration) -> io::Result<Vec<Reply>> {
+                std::thread::sleep(timeout.min(Duration::from_millis(5)));
+                Ok(std::mem::take(&mut self.0))
+            }
+        }
+        let mut hs = hosts(&["10.0.0.1"]);
+        let mut c = cfg(None);
+        c.retries = 0;
+        let mut alive = false;
+        run(&mut Liar(Vec::new()), &mut hs, &c, |_, e| {
+            alive |= matches!(e, Event::Alive { .. })
+        })
+        .unwrap();
+        assert!(!alive);
+        assert_eq!(hs[0].received, 0);
+    }
+
+    #[test]
+    fn send_error_is_reported_once() {
+        let mut fake = Fake::new(&[]);
+        fake.fail.insert("10.0.0.3".parse().unwrap());
+        let mut hs = hosts(&["10.0.0.3"]);
+        let (_, events) = collect(&mut fake, &mut hs, &cfg(None));
+        assert_eq!(names(&events, "senderror").len(), 1);
+        assert_eq!(names(&events, "unreachable").len(), 1);
+        assert!(hs[0].error.as_deref().unwrap().contains("unreachable"));
+    }
+
+    #[test]
+    fn empty_host_list() {
+        let mut fake = Fake::new(&[]);
+        let (totals, events) = collect(&mut fake, &mut [], &cfg(None));
+        assert!(events.is_empty());
+        assert_eq!(totals.sent, 0);
+    }
+}
