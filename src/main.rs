@@ -329,3 +329,42 @@ fn probe<T: Transport>(
     .context("waiting for replies")?;
     Ok(totals)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn os_error_suffix_is_stripped() {
+        assert_eq!(
+            strip_os_error("Network is unreachable (os error 101)"),
+            "Network is unreachable"
+        );
+        assert_eq!(
+            strip_os_error("no socket for this address family"),
+            "no socket for this address family"
+        );
+        assert_eq!(
+            strip_os_error("odd (os error 1) tail"),
+            "odd (os error 1) tail"
+        );
+    }
+
+    #[test]
+    fn stderr_write_errors_are_ignored() {
+        struct Full;
+        impl Write for Full {
+            fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+                Err(io::Error::from_raw_os_error(libc::ENOSPC))
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        // Not fatal: returns instead of exiting the test process.
+        write_line(&mut Full, format_args!("x"), false);
+        let mut buf = Vec::new();
+        write_line(&mut buf, format_args!("a {}", 1), true);
+        assert_eq!(buf, b"a 1\n");
+    }
+}

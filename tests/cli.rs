@@ -199,6 +199,32 @@ fn invalid_args_exit_3() {
     }
 }
 
+/// Unknown targets are listed in JSON unless -a asks for alive ones only.
+#[test]
+fn json_unknown_targets_and_filters() {
+    let o = run(&["--json", "-4", "::1"]);
+    assert_eq!(o.status.code(), Some(2));
+    assert_eq!(stderr(&o), "");
+    let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!(v["targets"][0]["target"], "::1");
+    assert_eq!(v["targets"][0]["status"], "unknown");
+    assert_eq!(
+        v["targets"][0]["error"],
+        "Address family for hostname not supported"
+    );
+    assert_eq!(v["summary"]["unknown"], 1);
+    assert_eq!(v["summary"]["sent"], 0);
+
+    let o = run(&["--json", "-a", "-4", "::1"]);
+    let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!(v["targets"].as_array().unwrap().len(), 0);
+    assert_eq!(v["summary"]["unknown"], 1);
+
+    let o = run(&["--json", "-u", "-4", "::1"]);
+    let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!(v["targets"].as_array().unwrap().len(), 1);
+}
+
 #[test]
 fn help_exits_0() {
     let o = run(&["--help"]);

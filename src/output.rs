@@ -260,6 +260,58 @@ mod tests {
     }
 
     #[test]
+    fn json_carries_mac_and_send_error() {
+        let mut h = Host::new("10.9.0.2".into(), "10.9.0.2".parse().unwrap(), 0);
+        h.sent = 2;
+        h.mac = Some([0xa2, 0, 0, 0, 0, 0x0b]);
+        h.error = Some("Network is unreachable".into());
+        let v = host_json(&h);
+        assert_eq!(v["status"], "unreachable");
+        assert_eq!(v["mac"], "a2:00:00:00:00:0b");
+        assert_eq!(v["error"], "Network is unreachable");
+        assert_eq!(v["loss_pct"], 100);
+        assert!(v["rtt_ms"]["avg"].is_null());
+    }
+
+    #[test]
+    fn summary_json_numbers() {
+        let c = Counts {
+            targets: 2,
+            alive: 1,
+            unreachable: 1,
+            unknown: 1,
+        };
+        let t = Totals {
+            sent: 3,
+            received: 2,
+            timeouts: 1,
+            min: Some(Duration::from_micros(10)),
+            max: Some(Duration::from_micros(30)),
+            sum: Duration::from_micros(40),
+            elapsed: Duration::from_micros(1_234_567),
+        };
+        let v = summary_json(&c, &t);
+        assert_eq!(v["unknown"], 1);
+        assert_eq!(v["timeouts"], 1);
+        assert_eq!(v["rtt_ms"]["min"], 0.01);
+        assert_eq!(v["rtt_ms"]["avg"], 0.02);
+        assert_eq!(v["rtt_ms"]["max"], 0.03);
+        assert_eq!(v["elapsed_ms"], 1234.567);
+        let v = summary_json(&c, &Totals::default());
+        assert!(v["rtt_ms"]["avg"].is_null());
+    }
+
+    #[test]
+    fn reply_line_shows_mac_in_arp_mode() {
+        let mut h = host();
+        h.mac = Some([2, 0, 0, 0, 0, 1]);
+        assert_eq!(
+            reply_line("a", 1, 0, 28, Duration::from_micros(7), &h),
+            "a : [0], 28 bytes, 0.007 ms (0.040 avg, 25% loss) [02:00:00:00:00:01]"
+        );
+    }
+
+    #[test]
     fn stats_block() {
         let c = Counts {
             targets: 2,
