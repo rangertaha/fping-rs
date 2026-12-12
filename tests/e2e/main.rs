@@ -132,10 +132,11 @@ fn summary_block() {
        N ICMP Echo requests sent
        N ICMP Echo replies received
 
-   N ms (min round trip time)
-   N ms (avg round trip time)
-   N ms (max round trip time)
-   N sec (elapsed real time)
+ N ms (min round trip time)
+ N ms (avg round trip time)
+ N ms (max round trip time)
+        N sec (elapsed real time)
+
 ";
     assert_eq!(shape(&err(&o)), expect);
     assert!(err(&o).contains("       2 alive\n"));
@@ -209,7 +210,7 @@ fn testnet_stats_and_json() {
         "{e}"
     );
     assert!(e.contains("       3 ICMP Echo requests sent\n"), "{e}");
-    assert!(e.contains("       - ms (min round trip time)\n"), "{e}");
+    assert!(e.contains("\n - ms (min round trip time)\n"), "{e}");
 
     let o = run_isolated(&["--json", "-t", "50", "-r", "0", "127.0.0.1", "192.0.2.9"]).unwrap();
     assert_eq!(o.status.code(), Some(1));

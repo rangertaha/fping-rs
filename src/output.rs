@@ -110,13 +110,16 @@ pub fn stats(c: &Counts, t: &Totals, probe: &str) -> String {
         String::new(),
     ];
     let rtt = |d: Option<Duration>| d.map(ms).unwrap_or_else(|| "-".into());
-    lines.push(format!("{:>8} ms (min round trip time)", rtt(t.min)));
-    lines.push(format!("{:>8} ms (avg round trip time)", rtt(avg)));
-    lines.push(format!("{:>8} ms (max round trip time)", rtt(t.max)));
+    // Same widths as fping, which doesn't line these up with the counts,
+    // and a blank line at the end.
+    lines.push(format!(" {} ms (min round trip time)", rtt(t.min)));
+    lines.push(format!(" {} ms (avg round trip time)", rtt(avg)));
+    lines.push(format!(" {} ms (max round trip time)", rtt(t.max)));
     lines.push(format!(
-        "{:>8.3} sec (elapsed real time)",
+        " {:>12.3} sec (elapsed real time)",
         t.elapsed.as_secs_f64()
     ));
+    lines.push(String::new());
     lines.join("\n")
 }
 
@@ -273,6 +276,25 @@ mod tests {
         let s = stats(&c, &t, "ICMP Echo");
         assert!(s.contains("       2 targets"));
         assert!(s.contains("       4 ICMP Echo requests sent"));
-        assert!(s.contains("       - ms (min round trip time)"));
+        assert!(s.contains("\n - ms (min round trip time)\n"), "{s}");
+        assert!(
+            s.ends_with("\n        0.000 sec (elapsed real time)\n"),
+            "{s}"
+        );
+        let t = Totals {
+            received: 1,
+            min: Some(Duration::from_micros(30)),
+            max: Some(Duration::from_millis(1200)),
+            sum: Duration::from_micros(30),
+            elapsed: Duration::from_millis(12_345),
+            ..t
+        };
+        let s = stats(&c, &t, "ICMP Echo");
+        assert!(s.contains("\n 0.030 ms (min round trip time)\n"), "{s}");
+        assert!(s.contains("\n 1200 ms (max round trip time)\n"), "{s}");
+        assert!(
+            s.contains("\n       12.345 sec (elapsed real time)\n"),
+            "{s}"
+        );
     }
 }
