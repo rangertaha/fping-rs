@@ -696,6 +696,102 @@ mod tests {
         assert!(hs[0].error.as_deref().unwrap().contains("unreachable"));
     }
 
+    /// A full send buffer is waited out like a lost packet: the error is
+    /// shown once, and the host is retried instead of given up on.
+    #[test]
+    fn full_send_buffer_is_retried() {
+        struct Full(u32, Vec<Reply>);
+        impl Transport for Full {
+            fn send(&mut self, addr: IpAddr, _scope: u32, seq: u16) -> io::Result<()> {
+                self.0 += 1;
+                match self.0 {
+                    1 => Err(io::Error::from(io::ErrorKind::WouldBlock)),
+                    2 => Err(io::Error::from_raw_os_error(libc::ENOBUFS)),
+                    _ => {
+                        self.1.push(Reply {
+                            from: addr,
+                            seq: Some(seq),
+                            bytes: 64,
+                            mac: None,
+                            at: Instant::now(),
+                        });
+                        Ok(())
+                    }
+                }
+            }
+            fn wait(&mut self, timeout: Duration) -> io::Result<Vec<Reply>> {
+                std::thread::sleep(timeout.min(Duration::from_millis(5)));
+                Ok(std::mem::take(&mut self.1))
+            }
+        }
+        let mut hs = hosts(&["10.0.0.1"]);
+        let mut errors = Vec::new();
+        let mut alive = 0;
+        let totals = run(
+            &mut Full(0, Vec::new()),
+            &mut hs,
+            &cfg(None),
+            |_, e| match e {
+                Event::SendError { error } => errors.push(error),
+                Event::Alive { .. } => alive += 1,
+                _ => {}
+            },
+        )
+        .unwrap();
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert_eq!(alive, 1);
+        assert_eq!((hs[0].sent, hs[0].received), (3, 1));
+        assert_eq!((totals.sent, totals.timeouts), (3, 2));
+    }
+
+    /// In count mode a failed last send doesn't end the host while earlier
+    /// pings are still waiting for replies.
+    #[test]
+    fn count_mode_send_error_between_replies() {
+        struct Flaky(u32, Vec<Reply>);
+        impl Transport for Flaky {
+            fn send(&mut self, addr: IpAddr, _scope: u32, seq: u16) -> io::Result<()> {
+                self.0 += 1;
+                if self.0 == 3 {
+                    return Err(io::Error::from_raw_os_error(libc::ENETUNREACH));
+                }
+                self.1.push(Reply {
+                    from: addr,
+                    seq: Some(seq),
+                    bytes: 64,
+                    mac: None,
+                    // Late enough that the next ping is sent first.
+                    at: Instant::now() + Duration::from_millis(60),
+                });
+                Ok(())
+            }
+            fn wait(&mut self, timeout: Duration) -> io::Result<Vec<Reply>> {
+                std::thread::sleep(timeout.min(Duration::from_millis(5)));
+                let now = Instant::now();
+                let (due, later) = std::mem::take(&mut self.1)
+                    .into_iter()
+                    .partition(|r| r.at <= now);
+                self.1 = later;
+                Ok(due)
+            }
+        }
+        let mut hs = hosts(&["10.0.0.1"]);
+        let mut c = cfg(Some(3));
+        c.period = Duration::from_millis(10);
+        c.timeout = Duration::from_millis(200);
+        let mut pings = Vec::new();
+        let totals = run(&mut Flaky(0, Vec::new()), &mut hs, &c, |_, e| match e {
+            Event::Reply { ping, .. } => pings.push(ping),
+            Event::SendError { .. } => pings.push(99),
+            _ => {}
+        })
+        .unwrap();
+        assert_eq!(pings, vec![99, 0, 1]);
+        assert_eq!((hs[0].sent, hs[0].received, hs[0].lost), (3, 2, 0));
+        assert_eq!(hs[0].loss_pct(), 33);
+        assert_eq!((totals.sent, totals.received, totals.timeouts), (3, 2, 0));
+    }
+
     /// More probes in flight than there are sequence numbers must not hang.
     #[test]
     fn more_probes_than_sequence_numbers() {
@@ -741,6 +837,8 @@ mod tests {
     #[test]
     fn running_loss_ignores_pings_in_flight() {
         let mut h = Host::new("a".into(), "10.0.0.1".parse().unwrap(), 0);
+        h.sent = 1;
+        assert_eq!(h.running_loss_pct(), 0);
         h.sent = 2;
         h.received = 1;
         assert_eq!(h.running_loss_pct(), 0);
