@@ -156,6 +156,7 @@ fn json_output() {
     let o = run(&["--json", "-c", "2", "-p", "20", "127.0.0.1", "-4", "::1"]);
     assert_eq!(o.status.code(), Some(2));
     let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!(v["format"], 1);
     assert_eq!(v["mode"], "icmp");
     assert_eq!(v["summary"]["targets"], 1);
     assert_eq!(v["summary"]["alive"], 1);

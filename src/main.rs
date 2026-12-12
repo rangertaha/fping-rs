@@ -195,6 +195,7 @@ fn run(cli: Cli) -> Result<u8> {
             list.extend(unknown.iter().map(|(n, e)| output::unknown_json(n, e)));
         }
         let doc = serde_json::json!({
+            "format": 1,
             "mode": if cli.arp { "arp" } else { "icmp" },
             "targets": list,
             "summary": output::summary_json(&counts, &totals),
