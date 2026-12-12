@@ -288,6 +288,31 @@ fn netns_unreachable_and_raw_fallback() {
     assert!(stderr(&o).contains("using a raw socket"), "{}", stderr(&o));
 }
 
+/// A failed send means no reply can come, so like fping the host is given up
+/// on at once instead of after every retry times out.
+#[test]
+#[ignore = "needs unprivileged user namespaces; run with --ignored"]
+fn netns_send_error_gives_up_at_once() {
+    if !netns_ok() {
+        return;
+    }
+    let start = std::time::Instant::now();
+    let o = in_netns(r#"ip link set lo up; "$1" -s -t 1000 -r 3 10.255.0.1"#);
+    assert!(start.elapsed() < std::time::Duration::from_secs(2));
+    assert_eq!(o.status.code(), Some(1), "{}", stderr(&o));
+    assert_eq!(stdout(&o), "10.255.0.1 is unreachable\n");
+    let err = stderr(&o);
+    assert!(err.contains("       0 timeouts (waiting for response)\n"), "{err}");
+    assert!(err.contains("       1 ICMP Echo requests sent\n"), "{err}");
+
+    let o = in_netns(r#"ip link set lo up; "$1" -s -c 3 -p 100 -t 1000 10.255.0.1"#);
+    assert_eq!(o.status.code(), Some(1), "{}", stderr(&o));
+    assert_eq!(stdout(&o), "");
+    let err = stderr(&o);
+    assert!(err.contains("10.255.0.1 : xmt/rcv/%loss = 3/0/100%\n"), "{err}");
+    assert!(err.contains("       0 timeouts (waiting for response)\n"), "{err}");
+}
+
 /// ARP over a veth pair between two throwaway namespaces.
 #[test]
 #[ignore = "needs unprivileged user namespaces; run with --ignored"]

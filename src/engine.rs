@@ -254,7 +254,16 @@ pub fn run<T: Transport>(
 
             let h = &mut hosts[i];
             h.next_send = None;
+            // A full send buffer is worth waiting out like a lost packet. Any
+            // other send error means no reply can come, so like fping the
+            // ping isn't waited for: the host is given up on, or in count
+            // mode the ping counts as sent and lost but not as a timeout.
+            let mut failed = false;
             if let Err(e) = transport.send(h.addr, h.scope, seq) {
+                failed = !matches!(
+                    e.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+                ) && e.raw_os_error() != Some(libc::ENOBUFS);
                 let error = e.to_string();
                 if h.error.is_none() {
                     h.error = Some(error.clone());
@@ -278,6 +287,21 @@ pub fn run<T: Transport>(
                 }
                 None => h.cur_timeout,
             };
+            if failed {
+                let finished = match cfg.count {
+                    Some(count) => h.next_ping >= count && h.pending.is_empty(),
+                    None => true,
+                };
+                if finished {
+                    h.next_send = None;
+                    h.done = true;
+                    remaining -= 1;
+                    if cfg.count.is_none() {
+                        on_event(h, Event::Unreachable);
+                    }
+                }
+                continue;
+            }
             let deadline = sent + timeout;
             h.pending.push(seq);
             probes.insert(
@@ -677,6 +701,38 @@ mod tests {
         })
         .unwrap();
         assert_eq!(pings, vec![(0, 1, 100), (1, 2, 100), (2, 3, 100)]);
+    }
+
+    /// Like fping, a host whose send fails is given up on at once instead of
+    /// waiting for every retry to time out.
+    #[test]
+    fn send_error_gives_up_without_waiting() {
+        let mut fake = Fake::new(&[]);
+        fake.fail.insert("10.0.0.3".parse().unwrap());
+        let mut hs = hosts(&["10.0.0.3"]);
+        let mut c = cfg(None);
+        c.timeout = Duration::from_secs(5);
+        let start = Instant::now();
+        let (totals, events) = collect(&mut fake, &mut hs, &c);
+        assert!(start.elapsed() < Duration::from_secs(1));
+        assert_eq!(names(&events, "unreachable").len(), 1);
+        assert_eq!((hs[0].sent, totals.sent, totals.timeouts), (1, 1, 0));
+    }
+
+    #[test]
+    fn send_error_in_count_mode_is_not_a_timeout() {
+        let mut fake = Fake::new(&[]);
+        fake.fail.insert("10.0.0.3".parse().unwrap());
+        let mut hs = hosts(&["10.0.0.3"]);
+        let mut c = cfg(Some(3));
+        c.timeout = Duration::from_secs(5);
+        let start = Instant::now();
+        let (totals, events) = collect(&mut fake, &mut hs, &c);
+        assert!(start.elapsed() < Duration::from_secs(1));
+        assert_eq!(names(&events, "senderror").len(), 1);
+        assert_eq!(names(&events, "timeout").len(), 0);
+        assert_eq!((hs[0].sent, hs[0].received, hs[0].loss_pct()), (3, 0, 100));
+        assert_eq!(totals.timeouts, 0);
     }
 
     #[test]
