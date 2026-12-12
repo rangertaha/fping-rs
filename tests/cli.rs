@@ -1,0 +1,315 @@
+// Integration tests. They only send packets to loopback addresses, except the
+// #[ignore] ones, which run inside a throwaway network namespace (unshare -rn).
+
+use std::io::Write;
+use std::process::{Command, Output, Stdio};
+
+const BIN: &str = env!("CARGO_BIN_EXE_fping-rs");
+
+fn run(args: &[&str]) -> Output {
+    Command::new(BIN)
+        .args(args)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap()
+}
+
+fn stdout(o: &Output) -> String {
+    String::from_utf8_lossy(&o.stdout).into_owned()
+}
+
+fn stderr(o: &Output) -> String {
+    String::from_utf8_lossy(&o.stderr).into_owned()
+}
+
+/// False when this host allows neither ping sockets nor raw sockets for us.
+fn icmp_ok() -> bool {
+    let o = run(&["-r", "0", "127.0.0.1"]);
+    if o.status.code() == Some(4) {
+        eprintln!("skipping: no ICMP socket available: {}", stderr(&o));
+        return false;
+    }
+    true
+}
+
+fn ipv6_loopback() -> bool {
+    std::fs::read_to_string("/proc/net/if_inet6")
+        .map(|s| {
+            s.lines()
+                .any(|l| l.starts_with("00000000000000000000000000000001"))
+        })
+        .unwrap_or(false)
+}
+
+#[test]
+fn loopback_v4_alive() {
+    if !icmp_ok() {
+        return;
+    }
+    let o = run(&["127.0.0.1"]);
+    assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+    assert_eq!(stdout(&o), "127.0.0.1 is alive\n");
+}
+
+#[test]
+fn loopback_v6_alive() {
+    if !icmp_ok() || !ipv6_loopback() {
+        return;
+    }
+    let o = run(&["-e", "::1"]);
+    assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+    let out = stdout(&o);
+    assert!(out.starts_with("::1 is alive ("), "{out}");
+    assert!(out.trim_end().ends_with(" ms)"), "{out}");
+}
+
+#[test]
+fn count_mode_output() {
+    if !icmp_ok() {
+        return;
+    }
+    let o = run(&["-c", "3", "-p", "50", "127.0.0.1", "localhost"]);
+    assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+    let out = stdout(&o);
+    assert_eq!(out.lines().count(), 6, "{out}");
+    assert!(out.contains("127.0.0.1 : [2], 64 bytes, "), "{out}");
+    let err = stderr(&o);
+    assert!(
+        err.contains("127.0.0.1 : xmt/rcv/%loss = 3/3/0%, min/avg/max = "),
+        "{err}"
+    );
+    assert!(err.contains("localhost : xmt/rcv/%loss = 3/3/0%"), "{err}");
+}
+
+#[test]
+fn quiet_and_size() {
+    if !icmp_ok() {
+        return;
+    }
+    let o = run(&["-q", "-c", "2", "-p", "20", "-b", "100", "127.0.0.1"]);
+    assert_eq!(o.status.code(), Some(0));
+    assert_eq!(stdout(&o), "");
+    assert!(stderr(&o).contains("2/2/0%"));
+    let o = run(&["-c", "1", "-b", "100", "127.0.0.1"]);
+    assert!(stdout(&o).contains("108 bytes"), "{}", stdout(&o));
+}
+
+#[test]
+fn generate_cidr_and_ranges() {
+    if !icmp_ok() {
+        return;
+    }
+    let o = run(&["-g", "127.0.0.0/30"]);
+    assert_eq!(stdout(&o), "127.0.0.1 is alive\n127.0.0.2 is alive\n");
+    let o = run(&["-g", "127.0.0.5", "127.0.0.6"]);
+    assert_eq!(stdout(&o), "127.0.0.5 is alive\n127.0.0.6 is alive\n");
+    let o = run(&["127.0.0.10-12"]);
+    assert_eq!(stdout(&o).lines().count(), 3);
+    assert_eq!(o.status.code(), Some(0));
+}
+
+#[test]
+fn targets_from_file_and_stdin() {
+    if !icmp_ok() {
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("fping-rs-test-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("hosts.txt");
+    std::fs::write(&path, "# loopback\n127.0.0.1\n\n127.0.0.2  # second\n").unwrap();
+    let o = run(&["-f", path.to_str().unwrap()]);
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(stdout(&o), "127.0.0.1 is alive\n127.0.0.2 is alive\n");
+
+    let mut child = Command::new(BIN)
+        .args(["-f", "-"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"127.0.0.3\n")
+        .unwrap();
+    let o = child.wait_with_output().unwrap();
+    assert_eq!(stdout(&o), "127.0.0.3 is alive\n");
+}
+
+#[test]
+fn filters_and_names() {
+    if !icmp_ok() {
+        return;
+    }
+    let o = run(&["-u", "127.0.0.1"]);
+    assert_eq!(stdout(&o), "");
+    let o = run(&["-a", "-A", "-4", "localhost"]);
+    assert_eq!(stdout(&o), "127.0.0.1 is alive\n");
+}
+
+#[test]
+fn json_output() {
+    if !icmp_ok() {
+        return;
+    }
+    let o = run(&["--json", "-c", "2", "-p", "20", "127.0.0.1", "-4", "::1"]);
+    assert_eq!(o.status.code(), Some(2));
+    let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!(v["mode"], "icmp");
+    assert_eq!(v["summary"]["targets"], 2);
+    assert_eq!(v["summary"]["alive"], 1);
+    assert_eq!(v["summary"]["unknown"], 1);
+    let t = v["targets"].as_array().unwrap();
+    assert_eq!(t[0]["status"], "alive");
+    assert_eq!(t[0]["sent"], 2);
+    assert_eq!(t[0]["received"], 2);
+    assert!(t[0]["rtt_ms"]["avg"].is_number());
+    assert_eq!(t[1]["status"], "unknown");
+}
+
+#[test]
+fn stats_summary() {
+    if !icmp_ok() {
+        return;
+    }
+    let o = run(&["-s", "127.0.0.1"]);
+    let err = stderr(&o);
+    assert!(err.contains("       1 targets"), "{err}");
+    assert!(err.contains("       1 alive"), "{err}");
+    assert!(err.contains("ICMP Echo replies received"), "{err}");
+    assert!(err.contains("sec (elapsed real time)"), "{err}");
+}
+
+#[test]
+fn invalid_args_exit_3() {
+    for args in [
+        &["-c", "0", "127.0.0.1"][..],
+        &["--bogus"],
+        &["-g", "127.0.0.0/33"],
+        &["-g", "10.0.0.0/8"],
+        &["127.0.0.5-127.0.0.1"],
+        &["-a", "-u", "127.0.0.1"],
+        &["-B", "0.5", "127.0.0.1"],
+        &[],
+    ] {
+        let o = run(args);
+        assert_eq!(o.status.code(), Some(3), "args {args:?}: {}", stderr(&o));
+    }
+}
+
+#[test]
+fn help_exits_0() {
+    let o = run(&["--help"]);
+    assert_eq!(o.status.code(), Some(0));
+    assert!(stdout(&o).contains("--arp"));
+}
+
+#[test]
+fn address_not_found_exit_2() {
+    let o = run(&["-4", "::1"]);
+    assert_eq!(o.status.code(), Some(2));
+    assert!(stderr(&o).contains("::1: "));
+}
+
+#[test]
+fn missing_file_exit_4() {
+    let o = run(&["-f", "/nonexistent/fping-rs/hosts"]);
+    assert_eq!(o.status.code(), Some(4));
+}
+
+#[test]
+fn raw_socket_without_privilege() {
+    let o = run(&["--raw", "-r", "0", "127.0.0.1"]);
+    match o.status.code() {
+        Some(4) => assert!(stderr(&o).contains("CAP_NET_RAW"), "{}", stderr(&o)),
+        // Running with CAP_NET_RAW.
+        code => assert_eq!(code, Some(0), "{}", stderr(&o)),
+    }
+}
+
+#[test]
+fn arp_without_privilege() {
+    // Nothing is sent: either the packet socket is refused, or lo is rejected.
+    let o = run(&["--arp", "127.0.0.1"]);
+    assert_eq!(o.status.code(), Some(4));
+    let err = stderr(&o);
+    assert!(
+        err.contains("CAP_NET_RAW") || err.contains("interface"),
+        "{err}"
+    );
+}
+
+#[test]
+fn arp_rejects_ipv6() {
+    let o = run(&["--arp", "-6", "::1"]);
+    assert_eq!(o.status.code(), Some(3));
+}
+
+fn netns_ok() -> bool {
+    let ok = Command::new("unshare")
+        .args(["-rn", "ip", "link", "set", "lo", "up"])
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false);
+    if !ok {
+        eprintln!("skipping: unshare -rn or ip not available");
+    }
+    ok
+}
+
+fn in_netns(script: &str) -> Output {
+    Command::new("unshare")
+        .args(["-rn", "sh", "-c", script, "sh", BIN])
+        .output()
+        .unwrap()
+}
+
+/// An empty namespace has no routes, so 10.255.0.1 fails without leaving the host.
+#[test]
+#[ignore = "needs unprivileged user namespaces; run with --ignored"]
+fn netns_unreachable_and_raw_fallback() {
+    if !netns_ok() {
+        return;
+    }
+    let o = in_netns(r#"ip link set lo up; "$1" -t 50 -r 1 127.0.0.1 10.255.0.1"#);
+    assert_eq!(o.status.code(), Some(1), "{}", stderr(&o));
+    assert_eq!(
+        stdout(&o),
+        "127.0.0.1 is alive\n10.255.0.1 is unreachable\n"
+    );
+    // New namespaces default ping_group_range to "1 0", so this used raw sockets.
+    assert!(stderr(&o).contains("using a raw socket"), "{}", stderr(&o));
+}
+
+/// ARP over a veth pair between two throwaway namespaces.
+#[test]
+#[ignore = "needs unprivileged user namespaces; run with --ignored"]
+fn netns_arp() {
+    if !netns_ok() {
+        return;
+    }
+    let script = r#"
+        ip link set lo up
+        ip link add v0 type veth peer name v1 || exit 99
+        unshare -n sleep 10 &
+        P=$!
+        sleep 0.3
+        ip link set v1 netns $P
+        nsenter -t $P -n sh -c 'ip addr add 10.9.0.2/24 dev v1; ip link set v1 up'
+        ip addr add 10.9.0.1/24 dev v0
+        ip link set v0 up
+        sleep 1
+        "$1" --arp --json -t 200 -r 1 10.9.0.2 10.9.0.3
+        rc=$?
+        kill $P
+        exit $rc
+    "#;
+    let o = in_netns(script);
+    assert_eq!(o.status.code(), Some(1), "{}", stderr(&o));
+    let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!(v["mode"], "arp");
+    assert_eq!(v["targets"][0]["status"], "alive");
+    assert_eq!(v["targets"][0]["mac"].as_str().unwrap().len(), 17);
+    assert_eq!(v["targets"][1]["status"], "unreachable");
+}
