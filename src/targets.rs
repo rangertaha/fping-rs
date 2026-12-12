@@ -405,3 +405,158 @@ mod tests {
         assert!(addr.is_loopback());
     }
 }
+
+#[cfg(test)]
+mod props {
+    use super::*;
+    use proptest::prelude::*;
+
+    fn v4s(list: &[IpAddr]) -> Vec<u32> {
+        list.iter()
+            .map(|a| match a {
+                IpAddr::V4(a) => u32::from(*a),
+                IpAddr::V6(_) => panic!("IPv6 in an IPv4 list: {a}"),
+            })
+            .collect()
+    }
+
+    fn v6s(list: &[IpAddr]) -> Vec<u128> {
+        list.iter()
+            .map(|a| match a {
+                IpAddr::V6(a) => u128::from(*a),
+                IpAddr::V4(_) => panic!("IPv4 in an IPv6 list: {a}"),
+            })
+            .collect()
+    }
+
+    /// The words read_list should find, worked out line by line.
+    fn reference_words(text: &str) -> Vec<String> {
+        text.split('\n')
+            .filter_map(|l| {
+                let l = &l[..l.find('#').unwrap_or(l.len())];
+                l.split_whitespace().next().map(str::to_string)
+            })
+            .collect()
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(64))]
+
+        /// Every host address of the block, in order, without the network and
+        /// broadcast addresses unless the block is a /31 or /32.
+        #[test]
+        fn cidr_v4_expansion(net in any::<u32>(), prefix in 12u32..=32) {
+            let list = v4s(&expand_token(&format!("{}/{prefix}", Ipv4Addr::from(net))).unwrap().unwrap());
+            let size = 1u64 << (32 - prefix);
+            let base = net & !((size - 1) as u32);
+            let (first, count) = if prefix < 31 { (base + 1, size - 2) } else { (base, size) };
+            prop_assert_eq!(list.len() as u64, count);
+            prop_assert_eq!(list[0], first);
+            prop_assert!(list.windows(2).all(|w| w[1] == w[0] + 1));
+            prop_assert!(list.iter().all(|a| ((a ^ base) as u64) < size));
+        }
+
+        #[test]
+        fn cidr_v6_expansion(net in any::<u128>(), prefix in 108u32..=128) {
+            let list = v6s(&expand_token(&format!("{}/{prefix}", Ipv6Addr::from(net))).unwrap().unwrap());
+            let size = 1u128 << (128 - prefix);
+            let base = net & !(size - 1);
+            prop_assert_eq!(list.len() as u128, size);
+            prop_assert_eq!(list[0], base);
+            prop_assert!(list.windows(2).all(|w| w[1] == w[0] + 1));
+        }
+
+        #[test]
+        fn big_blocks_are_refused(v4 in any::<u32>(), v6 in any::<u128>(), p4 in 0u32..12, p6 in 0u32..108) {
+            for token in [format!("{}/{p4}", Ipv4Addr::from(v4)), format!("{}/{p6}", Ipv6Addr::from(v6))] {
+                let err = expand_token(&token).unwrap_err().0;
+                prop_assert!(err.starts_with("range too large"), "{}", err);
+            }
+        }
+
+        #[test]
+        fn v4_range_expansion(start in any::<u32>(), len in 0u32..5000) {
+            let end = start.saturating_add(len);
+            let (s, e) = (Ipv4Addr::from(start), Ipv4Addr::from(end));
+            let list = v4s(&expand_token(&format!("{s}-{e}")).unwrap().unwrap());
+            prop_assert_eq!(list.len() as u64, (end - start) as u64 + 1);
+            prop_assert_eq!(list[0], start);
+            prop_assert_eq!(*list.last().unwrap(), end);
+            prop_assert!(list.windows(2).all(|w| w[1] == w[0] + 1));
+            // -g with a start and an end gives the same list.
+            let g = generate(&[s.to_string(), e.to_string()]).unwrap();
+            prop_assert_eq!(v4s(&g), list);
+            if end > start {
+                let err = expand_token(&format!("{e}-{s}")).unwrap_err().0;
+                prop_assert!(err.starts_with("range start is after end"), "{}", err);
+            }
+        }
+
+        /// "a.b.c.d-N" ends at a.b.c.N.
+        #[test]
+        fn v4_range_shorthand(start in any::<u32>(), last in any::<u8>()) {
+            let s = Ipv4Addr::from(start);
+            let end = (start & !0xff) | last as u32;
+            let res = expand_token(&format!("{s}-{last}"));
+            if end >= start {
+                let list = v4s(&res.unwrap().unwrap());
+                prop_assert_eq!(list.len() as u32, end - start + 1);
+                prop_assert_eq!(*list.last().unwrap(), end);
+            } else {
+                prop_assert!(res.is_err());
+            }
+        }
+
+        #[test]
+        fn v6_range_expansion(start in any::<u128>(), len in 0u128..3000) {
+            let end = start.saturating_add(len);
+            let (s, e) = (Ipv6Addr::from(start), Ipv6Addr::from(end));
+            let list = v6s(&expand_token(&format!("{s}-{e}")).unwrap().unwrap());
+            prop_assert_eq!(list.len() as u128, end - start + 1);
+            prop_assert!(list.windows(2).all(|w| w[1] == w[0] + 1));
+            prop_assert_eq!(v6s(&generate(&[s.to_string(), e.to_string()]).unwrap()), list);
+        }
+
+        /// Arbitrary text is a host name, a list or an error, never a panic.
+        #[test]
+        fn expand_token_never_panics(token in "\\PC{0,40}") {
+            if let Ok(Some(list)) = expand_token(&token) {
+                prop_assert!(!list.is_empty() && list.len() <= MAX_TARGETS);
+            }
+        }
+
+        #[test]
+        fn expand_token_on_address_like_text(token in "[0-9a-f:.]{0,20}[-/][0-9a-f:.]{0,20}") {
+            if let Ok(Some(list)) = expand_token(&token) {
+                prop_assert!(!list.is_empty() && list.len() <= MAX_TARGETS);
+            }
+        }
+
+        #[test]
+        fn read_list_matches_reference(
+            lines in prop::collection::vec(
+                prop::collection::vec(prop_oneof![
+                    "[a-z0-9.:-]{1,12}",
+                    Just("#".to_string()),
+                    Just("# note".to_string()),
+                    "[ \t\r]{1,3}",
+                ], 0..5).prop_map(|parts| parts.concat()),
+                0..20,
+            )
+        ) {
+            let text = lines.join("\n");
+            prop_assert_eq!(read_list(text.as_bytes(), MAX_TARGETS).unwrap(), reference_words(&text));
+        }
+
+        /// Words never hold whitespace or a comment, and never exceed a line.
+        #[test]
+        fn read_list_never_panics(bytes in prop::collection::vec(any::<u8>(), 0..2000), max in 0usize..50) {
+            let list = read_list(&bytes[..], max).unwrap();
+            prop_assert!(list.len() <= max + 1);
+            for w in list {
+                prop_assert!(!w.is_empty() && w.len() <= MAX_LINE * 3);
+                prop_assert!(!w.contains('#') && !w.chars().any(char::is_whitespace));
+            }
+        }
+    }
+}
