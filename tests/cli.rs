@@ -51,6 +51,61 @@ fn loopback_v4_alive() {
     assert_eq!(stdout(&o), "127.0.0.1 is alive\n");
 }
 
+/// Ctrl-C stops a count mode run but still prints the summaries, and
+/// SIGQUIT prints the counts so far, like fping. Loopback only.
+#[test]
+fn loopback_quit_then_interrupt() {
+    if !icmp_ok() {
+        return;
+    }
+    let child = Command::new(BIN)
+        .args(["-s", "-c", "50", "-p", "150", "127.0.0.1"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let pid = child.id() as libc::pid_t;
+    std::thread::sleep(std::time::Duration::from_millis(350));
+    // SAFETY: pid is our own child, still running.
+    unsafe { libc::kill(pid, libc::SIGQUIT) };
+    std::thread::sleep(std::time::Duration::from_millis(400));
+    unsafe { libc::kill(pid, libc::SIGINT) };
+    let o = child.wait_with_output().unwrap();
+    assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+    let err = stderr(&o);
+    let lines: Vec<&str> = err
+        .lines()
+        .filter(|l| !l.starts_with("fping-rs:"))
+        .collect();
+    // "4/4/0%, ..." -> 4, checking that every ping counted was answered.
+    let counted = |line: &str| -> u32 {
+        let rest = line
+            .strip_prefix("127.0.0.1 : xmt/rcv/%loss = ")
+            .unwrap_or_else(|| panic!("{err}"));
+        let n = rest.split('/').next().unwrap();
+        assert!(
+            rest.starts_with(&format!("{n}/{n}/0%, min/avg/max = ")),
+            "{err}"
+        );
+        n.parse().unwrap()
+    };
+    // A blank line, then the clock and the counts so far.
+    assert_eq!(lines[0], "", "{err}");
+    assert!(
+        lines[1].starts_with('[') && lines[1].ends_with(']'),
+        "{err}"
+    );
+    let early = counted(lines[2]);
+    // Then the usual summary, cut short.
+    assert_eq!(lines[3], "", "{err}");
+    let total = counted(lines[4]);
+    assert!(early >= 1 && total > early && total < 50, "{err}");
+    let sent = format!("{total:>8} ICMP Echo requests sent\n");
+    assert!(err.contains(&sent), "{err}");
+    assert_eq!(stdout(&o).lines().count(), total as usize, "{}", stdout(&o));
+}
+
 #[test]
 fn loopback_v6_alive() {
     if !icmp_ok() || !ipv6_loopback() {
