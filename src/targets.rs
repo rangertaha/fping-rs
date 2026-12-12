@@ -256,6 +256,64 @@ mod tests {
     }
 
     #[test]
+    fn edge_prefixes() {
+        // /0 would be every address, far over the limit.
+        let err = expand_token("0.0.0.0/0").unwrap_err().0;
+        assert!(err.starts_with("range too large"), "{err}");
+        assert_eq!(
+            expand_token("2001:db8::/129").unwrap_err().0,
+            "invalid prefix length: /129"
+        );
+        assert_eq!(
+            expand_token("2001:db8::5/128").unwrap().unwrap(),
+            vec![v4("2001:db8::5")]
+        );
+        // The largest block allowed is exactly the limit.
+        assert_eq!(
+            expand_token("10.0.0.0/12").unwrap().unwrap().len() as u128,
+            MAX_TARGETS - 2
+        );
+        assert_eq!(
+            expand_token("2001:db8::/108").unwrap().unwrap().len() as u128,
+            MAX_TARGETS
+        );
+        assert!(expand_token("2001:db8::/107").is_err());
+    }
+
+    #[test]
+    fn range_shorthand_is_ipv4_only() {
+        assert_eq!(
+            expand_token("::1-5").unwrap_err().0,
+            "invalid address range: ::1-5"
+        );
+        assert_eq!(
+            expand_token("10.0.0.7-7").unwrap().unwrap(),
+            vec![v4("10.0.0.7")]
+        );
+    }
+
+    #[test]
+    fn generate_errors() {
+        let args = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            generate(&args(&["x", "10.0.0.1"])).unwrap_err().0,
+            "invalid start address: x"
+        );
+        assert_eq!(
+            generate(&args(&["10.0.0.1", "y"])).unwrap_err().0,
+            "invalid end address: y"
+        );
+        assert_eq!(
+            generate(&args(&["10.0.0.1", "::1"])).unwrap_err().0,
+            "range mixes IPv4 and IPv6: 10.0.0.1 ::1"
+        );
+        assert_eq!(
+            generate(&args(&["10.0.0.2", "10.0.0.1"])).unwrap_err().0,
+            "range start is after end: 10.0.0.2 10.0.0.1"
+        );
+    }
+
+    #[test]
     fn plain_hosts_are_not_expanded() {
         assert!(expand_token("localhost").unwrap().is_none());
         assert!(expand_token("my-host").unwrap().is_none());

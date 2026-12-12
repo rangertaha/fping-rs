@@ -213,6 +213,60 @@ fn address_not_found_exit_2() {
     assert!(stderr(&o).contains("::1: "));
 }
 
+/// The limit applies to the whole list, not just to each block.
+#[test]
+fn too_many_targets_exit_3() {
+    let o = run(&["10.0.0.0/12", "10.16.0.0/30", "10.32.0.1"]);
+    assert_eq!(o.status.code(), Some(3), "{}", stderr(&o));
+    assert_eq!(
+        stderr(&o),
+        "fping-rs: too many targets (limit is 1048576)\n"
+    );
+    assert_eq!(stdout(&o), "");
+}
+
+#[test]
+fn wrong_family_literals_exit_2() {
+    let o = run(&["-6", "127.0.0.1"]);
+    assert_eq!(o.status.code(), Some(2));
+    assert_eq!(
+        stderr(&o),
+        "127.0.0.1: Address family for hostname not supported\n"
+    );
+    // -q hides the error but not the exit code.
+    let o = run(&["-q", "-6", "127.0.0.1"]);
+    assert_eq!(o.status.code(), Some(2));
+    assert_eq!(stderr(&o), "");
+}
+
+#[test]
+fn bad_target_specs_exit_3() {
+    for (arg, msg) in [
+        ("10.0.0.0/x", "invalid prefix length: /x"),
+        ("nothost/24", "invalid CIDR block: nothost/24"),
+        ("10.0.0.9-300", "invalid address range: 10.0.0.9-300"),
+    ] {
+        let o = run(&[arg]);
+        assert_eq!(o.status.code(), Some(3), "{arg}");
+        assert_eq!(stderr(&o), format!("fping-rs: {msg}\n"));
+    }
+    let o = run(&["-g", "localhost"]);
+    assert_eq!(o.status.code(), Some(3));
+    assert!(stderr(&o).contains("-g needs a CIDR block or range"));
+}
+
+#[test]
+fn empty_target_file_exit_3() {
+    let dir = std::env::temp_dir().join(format!("fping-rs-empty-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("hosts.txt");
+    std::fs::write(&path, "# nothing here\n\n").unwrap();
+    let o = run(&["-f", path.to_str().unwrap()]);
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(o.status.code(), Some(3));
+    assert_eq!(stderr(&o), "fping-rs: no targets given (see --help)\n");
+}
+
 #[test]
 fn missing_file_exit_4() {
     let o = run(&["-f", "/nonexistent/fping-rs/hosts"]);
