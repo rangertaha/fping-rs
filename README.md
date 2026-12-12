@@ -1,6 +1,6 @@
 # fping-rs
 
-[![Build](https://github.com/rangertaha/fping-rs/actions/workflows/release.yml/badge.svg)](https://github.com/rangertaha/fping-rs/actions/workflows/release.yml) [![Release](https://img.shields.io/github/v/release/rangertaha/fping-rs)](https://github.com/rangertaha/fping-rs/releases/latest) [![crates.io](https://img.shields.io/crates/v/fping-rs.svg)](https://crates.io/crates/fping-rs) [![Docs](https://img.shields.io/badge/docs-site-blue.svg)](https://rangertaha.github.io/fping-rs/) [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE) [![Rust 1.88+](https://img.shields.io/badge/rust-1.88%2B-orange.svg)](https://www.rust-lang.org) [![Dependencies](https://deps.rs/repo/github/rangertaha/fping-rs/status.svg)](https://deps.rs/repo/github/rangertaha/fping-rs) [![Downloads](https://img.shields.io/github/downloads/rangertaha/fping-rs/total)](https://github.com/rangertaha/fping-rs/releases) [![Stars](https://img.shields.io/github/stars/rangertaha/fping-rs)](https://github.com/rangertaha/fping-rs/stargazers)
+[![Build](https://github.com/rangertaha/fping-rs/actions/workflows/release.yml/badge.svg)](https://github.com/rangertaha/fping-rs/actions/workflows/release.yml) [![Coverage](https://img.shields.io/endpoint?url=https://rangertaha.github.io/fping-rs/coverage.json)](https://rangertaha.github.io/fping-rs/) [![Release](https://img.shields.io/github/v/release/rangertaha/fping-rs)](https://github.com/rangertaha/fping-rs/releases/latest) [![crates.io](https://img.shields.io/crates/v/fping-rs.svg)](https://crates.io/crates/fping-rs) [![Docs](https://img.shields.io/badge/docs-site-blue.svg)](https://rangertaha.github.io/fping-rs/) [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE) [![Rust 1.88+](https://img.shields.io/badge/rust-1.88%2B-orange.svg)](https://www.rust-lang.org) [![Dependencies](https://deps.rs/repo/github/rangertaha/fping-rs/status.svg)](https://deps.rs/repo/github/rangertaha/fping-rs) [![Downloads](https://img.shields.io/github/downloads/rangertaha/fping-rs/total)](https://github.com/rangertaha/fping-rs/releases) [![Stars](https://img.shields.io/github/stars/rangertaha/fping-rs)](https://github.com/rangertaha/fping-rs/stargazers)
 
 A Rust rewrite of fping and arping. Pings many hosts in parallel with ICMP echo or ARP.
 
@@ -224,7 +224,7 @@ Differences on purpose:
 
 ## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md). Docs are in `docs/` and published with GitHub Pages when a version tag is pushed.
+See [CONTRIBUTING.md](CONTRIBUTING.md). Docs are in `docs/` and published with GitHub Pages, along with the coverage badge, when a version tag is pushed.
 
 ## TODO
 
