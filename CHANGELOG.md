@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Targets from arguments, CIDR blocks, start-end ranges, files and stdin
 - Options `-c`, `-p`, `-t`, `-r`, `-B`, `-i`, `-b`, `-a`, `-u`, `-s`, `-e`, `-q`, `-A`, `-4`, `-6`
 - `-q` hides per-target lines, per-ping results and errors, like fping
+- Count mode prints a line for each ping that times out, like fping
 - Count mode waits up to the `-p` period (at most 2000 ms) for replies unless `-t` is given, like fping
 - JSON output with `--json`
 - fping style exit codes

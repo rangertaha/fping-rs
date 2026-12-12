@@ -66,6 +66,15 @@ pub fn reply_line(
     )
 }
 
+/// A ping that went unanswered in count mode, as fping prints it.
+pub fn timeout_line(name: &str, width: usize, ping: u32, h: &Host) -> String {
+    let avg = h.avg().map(ms).unwrap_or_else(|| "NaN".into());
+    format!(
+        "{name:<width$} : [{ping}], timed out ({avg} avg, {}% loss)",
+        h.running_loss_pct()
+    )
+}
+
 pub fn host_summary(name: &str, width: usize, h: &Host) -> String {
     let mut s = format!(
         "{name:<width$} : xmt/rcv/%loss = {}/{}/{}%",
@@ -216,6 +225,21 @@ mod tests {
         assert_eq!(
             reply_line("a", 1, 2, 64, Duration::from_micros(30), &h),
             "a : [2], 64 bytes, 0.030 ms (0.040 avg, 0% loss)"
+        );
+    }
+
+    #[test]
+    fn timeout_lines_like_fping() {
+        let mut dead = Host::new("192.0.2.1".into(), "192.0.2.1".parse().unwrap(), 0);
+        dead.sent = 1;
+        dead.lost = 1;
+        assert_eq!(
+            timeout_line("192.0.2.1", 10, 0, &dead),
+            "192.0.2.1  : [0], timed out (NaN avg, 100% loss)"
+        );
+        assert_eq!(
+            timeout_line("localhost", 9, 3, &host()),
+            "localhost : [3], timed out (0.040 avg, 25% loss)"
         );
     }
 

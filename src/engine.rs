@@ -133,7 +133,9 @@ pub enum Event {
         rtt: Duration,
     },
     /// A ping went unanswered in count mode.
-    Timeout,
+    Timeout {
+        ping: u32,
+    },
     SendError {
         error: String,
     },
@@ -200,7 +202,7 @@ pub fn run<T: Transport>(
             match cfg.count {
                 Some(count) => {
                     h.lost += 1;
-                    on_event(h, Event::Timeout);
+                    on_event(h, Event::Timeout { ping: p.ping });
                     if h.next_ping >= count && h.pending.is_empty() {
                         h.done = true;
                         remaining -= 1;
@@ -470,7 +472,7 @@ mod tests {
                 Event::Alive { .. } => "alive",
                 Event::Unreachable => "unreachable",
                 Event::Reply { .. } => "reply",
-                Event::Timeout => "timeout",
+                Event::Timeout { .. } => "timeout",
                 Event::SendError { .. } => "senderror",
             };
             events.push((h.name.clone(), kind.to_string()));
@@ -661,6 +663,20 @@ mod tests {
         h.sent = 3;
         h.lost = 2;
         assert_eq!(h.running_loss_pct(), 66);
+    }
+
+    #[test]
+    fn count_mode_timeouts_carry_ping_number() {
+        let mut fake = Fake::new(&[]);
+        let mut hs = hosts(&["10.0.0.2"]);
+        let mut pings = Vec::new();
+        run(&mut fake, &mut hs, &cfg(Some(3)), |h, e| {
+            if let Event::Timeout { ping } = e {
+                pings.push((ping, h.lost, h.running_loss_pct()));
+            }
+        })
+        .unwrap();
+        assert_eq!(pings, vec![(0, 1, 100), (1, 2, 100), (2, 3, 100)]);
     }
 
     #[test]

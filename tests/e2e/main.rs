@@ -179,7 +179,16 @@ fn testnet_count_mode_loss() {
         return;
     };
     assert_eq!(o.status.code(), Some(1));
-    assert_eq!(out(&o).lines().count(), 2);
+    let stdout = out(&o);
+    assert_eq!(stdout.lines().count(), 4, "{stdout}");
+    assert!(
+        stdout.contains("192.0.2.1 : [0], timed out (NaN avg, 100% loss)\n"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("192.0.2.1 : [1], timed out (NaN avg, 100% loss)\n"),
+        "{stdout}"
+    );
     let e = err(&o);
     assert!(e.contains("192.0.2.1 : xmt/rcv/%loss = 2/0/100%\n"), "{e}");
     assert!(

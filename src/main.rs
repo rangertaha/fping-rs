@@ -264,7 +264,7 @@ fn strip_os_error(msg: &str) -> &str {
     }
 }
 
-/// Count mode prints a line per reply unless -q, -a or -u is given, like fping.
+/// Count mode prints a line per reply or timeout unless -q, -a or -u is given, like fping.
 fn per_ping_lines(cli: &Cli) -> bool {
     !cli.quiet && !cli.alive && !cli.unreachable
 }
@@ -301,6 +301,9 @@ fn probe<T: Transport>(
                     "{}",
                     output::reply_line(&h.name, width, ping, bytes, rtt, h)
                 );
+            }
+            Event::Timeout { ping } if per_ping_lines(cli) => {
+                out!("{}", output::timeout_line(&h.name, width, ping, h));
             }
             Event::SendError { error } if !cli.quiet => {
                 errln!(
