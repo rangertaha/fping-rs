@@ -315,7 +315,8 @@ fn probe<T: Transport>(
             Event::Timeout { ping } if per_ping_lines(cli) => {
                 out!("{}", output::timeout_line(&h.name, width, ping, h));
             }
-            Event::SendError { error } if !cli.quiet => {
+            // Like fping, only the default output mode shows send errors.
+            Event::SendError { error } if per_ping_lines(cli) && cli.count.is_none() => {
                 errln!(
                     "{}: error while sending ping: {}",
                     h.name,

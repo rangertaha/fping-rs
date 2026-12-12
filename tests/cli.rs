@@ -322,6 +322,27 @@ fn netns_send_error_gives_up_at_once() {
     );
 }
 
+/// Like fping, send errors are only printed in the default output mode, not
+/// with -a, -u or -c.
+#[test]
+#[ignore = "needs unprivileged user namespaces; run with --ignored"]
+fn netns_send_error_hidden_by_filters_and_count() {
+    if !netns_ok() {
+        return;
+    }
+    for args in ["-r 0 -a", "-r 0 -u", "-c 1 -t 50"] {
+        let o = in_netns(&format!(
+            r#"ip link set lo up; "$1" {args} 127.0.0.1 10.255.0.1"#
+        ));
+        assert_eq!(o.status.code(), Some(1), "{args}: {}", stderr(&o));
+        assert!(
+            !stderr(&o).contains("error while sending"),
+            "{args}: {}",
+            stderr(&o)
+        );
+    }
+}
+
 /// ARP over a veth pair between two throwaway namespaces.
 #[test]
 #[ignore = "needs unprivileged user namespaces; run with --ignored"]

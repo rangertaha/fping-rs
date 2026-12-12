@@ -188,7 +188,7 @@ Exit codes:
 
 ## Compared with fping
 
-`scripts/compare.sh` (or `make compare`) runs fping 5.1 and fping-rs with the same arguments and compares stdout, stderr and exit codes, with timings masked. It runs both inside a throwaway network namespace, so only loopback and TEST-NET-1 (routed to a dummy interface) are used. Last run: 18 cases the same, 2 known differences.
+`scripts/compare.sh` (or `make compare`) runs fping 5.1 and fping-rs with the same arguments and compares stdout, stderr and exit codes, with timings masked. It runs both inside a throwaway network namespace, so only loopback and TEST-NET-1 (routed to a dummy interface) are used. Last run: 20 cases the same, 2 known differences.
 
 ```
 127.0.0.1 ::1 localhost                          exit 0/0  same
@@ -201,6 +201,8 @@ Exit codes:
 -u -t 50 -r 0 127.0.0.1 192.0.2.1                exit 1/1  same
 -t 50 -r 1 127.0.0.1 192.0.2.1                   exit 1/1  same
 -r 3 127.0.0.1 10.255.0.1                        exit 1/1  same
+-r 0 -u 127.0.0.1 10.255.0.1                     exit 1/1  same
+-c 1 -t 50 127.0.0.1 10.255.0.1                  exit 1/1  same
 -c 3 -p 100 127.0.0.1 ::1                        exit 0/0  same
 -c 2 -p 100 -t 100 127.0.0.1 192.0.2.1           exit 1/1  same
 -q -c 2 -p 100 -t 100 127.0.0.1 192.0.2.1        exit 1/1  same
@@ -224,7 +226,6 @@ Differences on purpose:
 * The `-s` block says "ICMP Echo requests sent" and "replies received", has no "other ICMP received" line, and shows `-` instead of 0 when there were no replies.
 * `-g` and ranges are limited to 1048576 addresses. fping will expand a /8.
 * fping-rs prints a note on stderr when it falls back to raw sockets.
-* In count mode a failed send (like "Network is unreachable") is reported once on stderr. fping prints nothing.
 * `--json`, `--arp` and `--raw` are new. fping options like `-l`, `-C`, `-D`, `-n`, `-S`, `-H` and `-x` aren't there yet.
 
 ## Contributing
