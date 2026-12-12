@@ -5,8 +5,17 @@ use serde_json::{Value, json};
 use crate::arp::format_mac;
 use crate::engine::{Host, Totals};
 
+/// Milliseconds with about three significant digits, as fping prints them:
+/// 0.024, 1.46, 40.1, 120.
 pub fn ms(d: Duration) -> String {
-    format!("{:.3}", d.as_secs_f64() * 1000.0)
+    let v = d.as_secs_f64() * 1000.0;
+    let decimals = match v {
+        v if v < 1.0 => 3,
+        v if v < 10.0 => 2,
+        v if v < 100.0 => 1,
+        _ => 0,
+    };
+    format!("{v:.decimals$}")
 }
 
 fn ms_f(d: Option<Duration>) -> Value {
@@ -155,6 +164,17 @@ mod tests {
     }
 
     #[test]
+    fn rtt_precision_like_fping() {
+        let us = Duration::from_micros;
+        assert_eq!(ms(us(24)), "0.024");
+        assert_eq!(ms(us(1460)), "1.46");
+        assert_eq!(ms(us(9380)), "9.38");
+        assert_eq!(ms(us(40_150)), "40.1");
+        assert_eq!(ms(us(120_247)), "120");
+        assert_eq!(ms(us(1_100_000)), "1100");
+    }
+
+    #[test]
     fn lines() {
         assert_eq!(alive_line("a", false, None, None), "a is alive");
         assert_eq!(alive_line("a", true, None, None), "a");
@@ -165,7 +185,7 @@ mod tests {
                 Some(&[2, 0, 0, 0, 0, 1]),
                 Some(Duration::from_micros(1500))
             ),
-            "a is alive [02:00:00:00:00:01] (1.500 ms)"
+            "a is alive [02:00:00:00:00:01] (1.50 ms)"
         );
         assert_eq!(unreachable_line("b"), "b is unreachable");
     }
