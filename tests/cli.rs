@@ -326,3 +326,23 @@ fn netns_broken_pipe() {
     assert_eq!(stdout(&o), "127.0.0.1 is alive\n", "{}", stderr(&o));
     assert!(!stderr(&o).contains("panicked"), "{}", stderr(&o));
 }
+
+/// -q hides the per-target lines and errors, like fping, but not -a/-u lists.
+#[test]
+#[ignore = "needs unprivileged user namespaces; run with --ignored"]
+fn netns_quiet() {
+    if !netns_ok() {
+        return;
+    }
+    let args = "-t 50 -r 0 127.0.0.1 10.255.0.1 nohost.invalid";
+    let o = in_netns(&format!(r#"ip link set lo up; "$1" -q {args}"#));
+    assert_eq!(o.status.code(), Some(2), "{}", stderr(&o));
+    assert_eq!(stdout(&o), "");
+    let err = stderr(&o);
+    assert!(!err.contains("nohost.invalid"), "{err}");
+    assert!(!err.contains("error while sending"), "{err}");
+    let o = in_netns(&format!(r#"ip link set lo up; "$1" -q -a {args}"#));
+    assert_eq!(stdout(&o), "127.0.0.1\n");
+    let o = in_netns(&format!(r#"ip link set lo up; "$1" -q -u {args}"#));
+    assert_eq!(stdout(&o), "10.255.0.1\n");
+}

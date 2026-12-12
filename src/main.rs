@@ -139,7 +139,7 @@ fn run(cli: Cli) -> Result<u8> {
                 hosts.push(Host::new(name, addr, scope));
             }
             Err(e) => {
-                if !cli.json {
+                if !cli.json && !cli.quiet {
                     eprintln!("{}: {e}", t.name);
                 }
                 unknown.push((t.name, e));
@@ -255,13 +255,14 @@ fn probe<T: Transport>(
             return;
         }
         match ev {
-            Event::Alive { rtt } if !cli.unreachable => {
+            // -q hides the "is alive" lines but not the -a list, like fping.
+            Event::Alive { rtt } if !cli.unreachable && (cli.alive || !cli.quiet) => {
                 let rtt = cli.elapsed.then_some(rtt);
                 let bare = cli.alive;
                 println!("{}", output::alive_line(&h.name, bare, h.mac.as_ref(), rtt));
             }
             Event::Unreachable if cli.unreachable => println!("{}", h.name),
-            Event::Unreachable if !cli.alive => {
+            Event::Unreachable if !cli.alive && !cli.quiet => {
                 println!("{}", output::unreachable_line(&h.name));
             }
             Event::Reply { ping, bytes, rtt } if !cli.quiet => {
@@ -270,7 +271,7 @@ fn probe<T: Transport>(
                     output::reply_line(&h.name, width, ping, bytes, rtt, h)
                 );
             }
-            Event::SendError { error } => {
+            Event::SendError { error } if !cli.quiet => {
                 eprintln!(
                     "{}: error while sending: {}",
                     h.name,

@@ -69,7 +69,7 @@ pub struct Cli {
     #[arg(short = 'e', long)]
     pub elapsed: bool,
 
-    /// Don't print per-ping results in -c mode
+    /// Quiet: don't print per-target or per-ping results and errors, only -a/-u lists and summaries
     #[arg(short = 'q', long)]
     pub quiet: bool,
 
