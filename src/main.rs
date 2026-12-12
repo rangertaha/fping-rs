@@ -279,7 +279,7 @@ fn probe<T: Transport>(
             }
             Event::SendError { error } if !cli.quiet => {
                 eprintln!(
-                    "{}: error while sending: {}",
+                    "{}: error while sending ping: {}",
                     h.name,
                     strip_os_error(&error)
                 )

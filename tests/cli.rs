@@ -279,6 +279,11 @@ fn netns_unreachable_and_raw_fallback() {
         stdout(&o),
         "127.0.0.1 is alive\n10.255.0.1 is unreachable\n"
     );
+    assert!(
+        stderr(&o).contains("10.255.0.1: error while sending ping: Network is unreachable\n"),
+        "{}",
+        stderr(&o)
+    );
     // New namespaces default ping_group_range to "1 0", so this used raw sockets.
     assert!(stderr(&o).contains("using a raw socket"), "{}", stderr(&o));
 }
