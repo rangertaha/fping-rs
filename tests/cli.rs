@@ -346,3 +346,32 @@ fn netns_quiet() {
     let o = in_netns(&format!(r#"ip link set lo up; "$1" -q -u {args}"#));
     assert_eq!(stdout(&o), "10.255.0.1\n");
 }
+
+/// With -a or -u, count mode prints no per-ping lines and the summary for
+/// every target, like fping.
+#[test]
+#[ignore = "needs unprivileged user namespaces; run with --ignored"]
+fn netns_count_mode_with_filters() {
+    if !netns_ok() {
+        return;
+    }
+    for filter in ["-a", "-u"] {
+        let o = in_netns(&format!(
+            r#"ip link set lo up; "$1" {filter} -c 2 -p 50 -t 50 127.0.0.1 10.255.0.1"#
+        ));
+        assert_eq!(o.status.code(), Some(1), "{}", stderr(&o));
+        assert_eq!(stdout(&o), "", "{filter}");
+        let err = stderr(&o);
+        assert!(!err.contains("\n\n"), "{filter}: {err}");
+        let summary: Vec<&str> = err.lines().filter(|l| l.contains("xmt/rcv")).collect();
+        assert_eq!(summary.len(), 2, "{filter}: {err}");
+        assert!(
+            summary[0].starts_with("127.0.0.1  : xmt/rcv/%loss = 2/2/0%"),
+            "{err}"
+        );
+        assert!(
+            summary[1].starts_with("10.255.0.1 : xmt/rcv/%loss = 2/0/100%"),
+            "{err}"
+        );
+    }
+}

@@ -207,11 +207,12 @@ fn run(cli: Cli) -> Result<u8> {
         println!("{}", serde_json::to_string_pretty(&doc)?);
     } else {
         if cli.count.is_some() {
+            // Like fping, -a and -u don't filter the per-target summary.
             let width = name_width(&hosts);
-            if !cli.quiet {
+            if per_ping_lines(&cli) {
                 eprintln!();
             }
-            for h in hosts.iter().filter(|h| shown(h)) {
+            for h in &hosts {
                 eprintln!("{}", output::host_summary(&h.name, width, h));
             }
         }
@@ -236,6 +237,11 @@ fn strip_os_error(msg: &str) -> &str {
         Some(i) if msg.ends_with(')') => &msg[..i],
         _ => msg,
     }
+}
+
+/// Count mode prints a line per reply unless -q, -a or -u is given, like fping.
+fn per_ping_lines(cli: &Cli) -> bool {
+    !cli.quiet && !cli.alive && !cli.unreachable
 }
 
 fn name_width(hosts: &[Host]) -> usize {
@@ -265,7 +271,7 @@ fn probe<T: Transport>(
             Event::Unreachable if !cli.alive && !cli.quiet => {
                 println!("{}", output::unreachable_line(&h.name));
             }
-            Event::Reply { ping, bytes, rtt } if !cli.quiet => {
+            Event::Reply { ping, bytes, rtt } if per_ping_lines(cli) => {
                 println!(
                     "{}",
                     output::reply_line(&h.name, width, ping, bytes, rtt, h)

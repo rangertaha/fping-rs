@@ -25,7 +25,7 @@ $ echo $?
 1
 ```
 
-`-a` and `-u` print only the alive or unreachable names, one per line.
+`-a` and `-u` print only the alive or unreachable names, one per line. In count mode they hide the per-ping lines instead, like fping.
 
 ```
 $ fping-rs -u -t 100 -r 1 127.0.0.1 192.0.2.1 192.0.2.2
