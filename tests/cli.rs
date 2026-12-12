@@ -721,3 +721,73 @@ fn netns_capabilities_dropped_after_open() {
         );
     }
 }
+
+/// Like fping, Ctrl-C ends the run early but still prints the results, the
+/// per-target summary and -s, with the usual exit status.
+#[test]
+#[ignore = "needs unprivileged user namespaces; run with --ignored"]
+fn netns_interrupt_prints_summary() {
+    if !netns_ok() {
+        return;
+    }
+    let o = in_netns(
+        r#"ip link set lo up; "$1" -s -c 100 -p 200 127.0.0.1 10.255.0.1 & p=$!
+           sleep 0.5; kill -INT $p; wait $p"#,
+    );
+    assert_eq!(o.status.code(), Some(1), "{}", stderr(&o));
+    let err = stderr(&o);
+    assert!(
+        err.contains("\n127.0.0.1  : xmt/rcv/%loss = 3/3/0%"),
+        "{err}"
+    );
+    assert!(
+        err.contains("\n10.255.0.1 : xmt/rcv/%loss = 3/0/100%"),
+        "{err}"
+    );
+    assert!(err.contains("       2 targets\n"), "{err}");
+
+    let o = in_netns(
+        r#"ip link set lo up; "$1" -r 5 -t 5000 127.0.0.1 10.255.0.1 2>/dev/null & p=$!
+           sleep 0.5; kill -INT $p; wait $p"#,
+    );
+    assert_eq!(o.status.code(), Some(1), "{}", stderr(&o));
+    assert_eq!(
+        stdout(&o),
+        "127.0.0.1 is alive\n10.255.0.1 is unreachable\n"
+    );
+}
+
+/// Like fping, SIGQUIT prints the counts since the last one without stopping.
+#[test]
+#[ignore = "needs unprivileged user namespaces; run with --ignored"]
+fn netns_quit_prints_interim_stats() {
+    if !netns_ok() {
+        return;
+    }
+    let o = in_netns(
+        r#"ip link set lo up; "$1" -q -c 6 -p 200 127.0.0.1 & p=$!
+           sleep 0.5; kill -QUIT $p; sleep 0.4; kill -QUIT $p; wait $p"#,
+    );
+    assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+    let err = stderr(&o);
+    let lines: Vec<&str> = err
+        .lines()
+        .filter(|l| !l.starts_with("fping-rs:"))
+        .collect();
+    assert_eq!(lines.len(), 5, "{err}");
+    for i in [0, 2] {
+        assert!(lines[i].starts_with('[') && lines[i].len() == 10, "{err}");
+    }
+    assert!(
+        lines[1].starts_with("127.0.0.1 : xmt/rcv/%loss = 3/3/0%"),
+        "{err}"
+    );
+    assert!(
+        lines[3].starts_with("127.0.0.1 : xmt/rcv/%loss = 2/2/0%"),
+        "{err}"
+    );
+    assert!(
+        lines[4].starts_with("127.0.0.1 : xmt/rcv/%loss = 6/6/0%"),
+        "{err}"
+    );
+}

@@ -4,6 +4,8 @@ use std::io;
 use std::net::IpAddr;
 use std::time::{Duration, Instant};
 
+pub use crate::signals::Signals;
+
 /// A reply from the network. ARP replies carry no sequence number.
 #[derive(Debug, Clone)]
 pub struct Reply {
@@ -22,12 +24,22 @@ pub trait Transport {
     fn wait(&mut self, timeout: Duration) -> io::Result<Vec<Reply>>;
 }
 
+/// Waits for one of `fds` to be readable, or a signal to be caught.
 pub fn poll(fds: &mut [libc::pollfd], timeout: Duration) -> io::Result<()> {
-    // SAFETY: fds is a valid slice of pollfd for the duration of the call.
+    let wake = crate::signals::wake_fd();
+    let mut all = fds.to_vec();
+    if let Some(fd) = wake {
+        all.push(libc::pollfd {
+            fd,
+            events: libc::POLLIN,
+            revents: 0,
+        });
+    }
+    // SAFETY: all is a valid slice of pollfd for the duration of the call.
     let rc = unsafe {
         libc::poll(
-            fds.as_mut_ptr(),
-            fds.len() as libc::nfds_t,
+            all.as_mut_ptr(),
+            all.len() as libc::nfds_t,
             poll_ms(timeout),
         )
     };
@@ -36,6 +48,14 @@ pub fn poll(fds: &mut [libc::pollfd], timeout: Duration) -> io::Result<()> {
         if e.kind() != io::ErrorKind::Interrupted {
             return Err(e);
         }
+    }
+    for (fd, polled) in fds.iter_mut().zip(&all) {
+        fd.revents = polled.revents;
+    }
+    if let (Some(fd), Some(last)) = (wake, all.last())
+        && last.revents != 0
+    {
+        crate::signals::drain(fd);
     }
     Ok(())
 }
@@ -71,6 +91,8 @@ pub struct Host {
     pub lost: u32,
     pub mac: Option<[u8; 6]>,
     pub error: Option<String>,
+    /// Counts since the last SIGQUIT snapshot.
+    pub split: Split,
     done: bool,
     next_send: Option<Instant>,
     next_ping: u32,
@@ -93,6 +115,7 @@ impl Host {
             lost: 0,
             mac: None,
             error: None,
+            split: Split::default(),
             done: false,
             next_send: None,
             next_ping: 0,
@@ -112,6 +135,7 @@ impl Host {
         self.sum += rtt;
         self.min = Some(self.min.map_or(rtt, |m| m.min(rtt)));
         self.max = Some(self.max.map_or(rtt, |m| m.max(rtt)));
+        self.split.record(rtt);
     }
 
     pub fn avg(&self) -> Option<Duration> {
@@ -134,6 +158,31 @@ impl Host {
             return 0;
         }
         (self.lost as u64 * 100 / done) as u32
+    }
+}
+
+/// Pings answered or given up on since the last interim report, and the
+/// replies among them. Like fping, a ping still in flight isn't counted.
+#[derive(Debug, Default, Clone)]
+pub struct Split {
+    pub sent: u32,
+    pub received: u32,
+    pub min: Option<Duration>,
+    pub max: Option<Duration>,
+    pub sum: Duration,
+}
+
+impl Split {
+    fn record(&mut self, rtt: Duration) {
+        self.sent += 1;
+        self.received += 1;
+        self.sum += rtt;
+        self.min = Some(self.min.map_or(rtt, |m| m.min(rtt)));
+        self.max = Some(self.max.map_or(rtt, |m| m.max(rtt)));
+    }
+
+    pub fn avg(&self) -> Option<Duration> {
+        (self.received > 0).then(|| self.sum / self.received)
     }
 }
 
@@ -193,11 +242,16 @@ struct Probe {
     deadline: Instant,
 }
 
+/// Pings the hosts until each is done, or until `signals` asks to stop.
+/// `on_snapshot` is called when `signals` asks for interim statistics,
+/// after which each host's split counts start over.
 pub fn run<T: Transport>(
     transport: &mut T,
     hosts: &mut [Host],
     cfg: &Config,
+    signals: &Signals,
     mut on_event: impl FnMut(&Host, Event),
+    mut on_snapshot: impl FnMut(&[Host]),
 ) -> io::Result<Totals> {
     let start = Instant::now();
     let mut totals = Totals::default();
@@ -217,6 +271,25 @@ pub fn run<T: Transport>(
     }
 
     while remaining > 0 {
+        if signals.take_snapshot() {
+            on_snapshot(hosts);
+            for h in hosts.iter_mut() {
+                h.split = Split::default();
+            }
+        }
+        // Like fping, stopping early gives up on the hosts still being
+        // retried, and in count mode leaves pings in flight unanswered.
+        if signals.stop_requested() {
+            for h in hosts.iter_mut().filter(|h| !h.done) {
+                h.done = true;
+                h.next_send = None;
+                if cfg.count.is_none() {
+                    on_event(h, Event::Unreachable);
+                }
+            }
+            break;
+        }
+
         let now = Instant::now();
 
         // Expire probes that ran past their deadline.
@@ -233,6 +306,7 @@ pub fn run<T: Transport>(
             let h = &mut hosts[p.host];
             h.pending.retain(|&s| s != seq);
             totals.timeouts += 1;
+            h.split.sent += 1;
             match cfg.count {
                 Some(count) => {
                     h.lost += 1;
@@ -322,6 +396,7 @@ pub fn run<T: Transport>(
                 None => h.cur_timeout,
             };
             if failed {
+                h.split.sent += 1;
                 let finished = match cfg.count {
                     Some(count) => h.next_ping >= count && h.pending.is_empty(),
                     None => true,
@@ -519,16 +594,23 @@ mod tests {
 
     fn collect(fake: &mut Fake, hs: &mut [Host], c: &Config) -> (Totals, Vec<(String, String)>) {
         let mut events = Vec::new();
-        let totals = run(fake, hs, c, |h, e| {
-            let kind = match e {
-                Event::Alive { .. } => "alive",
-                Event::Unreachable => "unreachable",
-                Event::Reply { .. } => "reply",
-                Event::Timeout { .. } => "timeout",
-                Event::SendError { .. } => "senderror",
-            };
-            events.push((h.name.clone(), kind.to_string()));
-        })
+        let totals = run(
+            fake,
+            hs,
+            c,
+            &Signals::new(),
+            |h, e| {
+                let kind = match e {
+                    Event::Alive { .. } => "alive",
+                    Event::Unreachable => "unreachable",
+                    Event::Reply { .. } => "reply",
+                    Event::Timeout { .. } => "timeout",
+                    Event::SendError { .. } => "senderror",
+                };
+                events.push((h.name.clone(), kind.to_string()));
+            },
+            |_| {},
+        )
         .unwrap();
         (totals, events)
     }
@@ -645,9 +727,14 @@ mod tests {
         let mut c = cfg(Some(2));
         c.timeout = Duration::from_millis(10);
         let mut replies = 0;
-        let totals = run(&mut Chatty(Vec::new()), &mut hs, &c, |_, e| {
-            replies += matches!(e, Event::Reply { .. }) as u32
-        })
+        let totals = run(
+            &mut Chatty(Vec::new()),
+            &mut hs,
+            &c,
+            &Signals::new(),
+            |_, e| replies += matches!(e, Event::Reply { .. }) as u32,
+            |_| {},
+        )
         .unwrap();
         assert_eq!(replies, 0);
         assert_eq!((hs[0].received, hs[0].mac), (0, None));
@@ -677,9 +764,14 @@ mod tests {
         let mut c = cfg(None);
         c.retries = 0;
         let mut alive = false;
-        run(&mut Liar(Vec::new()), &mut hs, &c, |_, e| {
-            alive |= matches!(e, Event::Alive { .. })
-        })
+        run(
+            &mut Liar(Vec::new()),
+            &mut hs,
+            &c,
+            &Signals::new(),
+            |_, e| alive |= matches!(e, Event::Alive { .. }),
+            |_| {},
+        )
         .unwrap();
         assert!(!alive);
         assert_eq!(hs[0].received, 0);
@@ -731,11 +823,13 @@ mod tests {
             &mut Full(0, Vec::new()),
             &mut hs,
             &cfg(None),
+            &Signals::new(),
             |_, e| match e {
                 Event::SendError { error } => errors.push(error),
                 Event::Alive { .. } => alive += 1,
                 _ => {}
             },
+            |_| {},
         )
         .unwrap();
         assert_eq!(errors.len(), 1, "{errors:?}");
@@ -780,16 +874,153 @@ mod tests {
         c.period = Duration::from_millis(10);
         c.timeout = Duration::from_millis(200);
         let mut pings = Vec::new();
-        let totals = run(&mut Flaky(0, Vec::new()), &mut hs, &c, |_, e| match e {
-            Event::Reply { ping, .. } => pings.push(ping),
-            Event::SendError { .. } => pings.push(99),
-            _ => {}
-        })
+        let totals = run(
+            &mut Flaky(0, Vec::new()),
+            &mut hs,
+            &c,
+            &Signals::new(),
+            |_, e| match e {
+                Event::Reply { ping, .. } => pings.push(ping),
+                Event::SendError { .. } => pings.push(99),
+                _ => {}
+            },
+            |_| {},
+        )
         .unwrap();
         assert_eq!(pings, vec![99, 0, 1]);
         assert_eq!((hs[0].sent, hs[0].received, hs[0].lost), (3, 2, 0));
         assert_eq!(hs[0].loss_pct(), 33);
         assert_eq!((totals.sent, totals.received, totals.timeouts), (3, 2, 0));
+    }
+
+    /// Asks for a stop or a snapshot once `after` pings have been sent.
+    struct Signaller<'a> {
+        fake: Fake,
+        signals: &'a Signals,
+        after: usize,
+        stop: bool,
+    }
+
+    impl Transport for Signaller<'_> {
+        fn send(&mut self, addr: IpAddr, scope: u32, seq: u16) -> io::Result<()> {
+            let r = self.fake.send(addr, scope, seq);
+            if self.fake.sends.len() == self.after {
+                if self.stop {
+                    self.signals.request_stop();
+                } else {
+                    self.signals.request_snapshot();
+                }
+            }
+            r
+        }
+        fn wait(&mut self, timeout: Duration) -> io::Result<Vec<Reply>> {
+            self.fake.wait(timeout)
+        }
+    }
+
+    /// Like fping on SIGINT: hosts still being retried are given up on at
+    /// once and reported unreachable.
+    #[test]
+    fn stop_gives_up_on_hosts_being_retried() {
+        let signals = Signals::new();
+        let mut t = Signaller {
+            fake: Fake::new(&["10.0.0.1"]),
+            signals: &signals,
+            after: 2,
+            stop: true,
+        };
+        let mut hs = hosts(&["10.0.0.1", "10.0.0.2", "10.0.0.3"]);
+        let mut c = cfg(None);
+        c.timeout = Duration::from_secs(5);
+        let start = Instant::now();
+        let mut events = Vec::new();
+        let totals = run(
+            &mut t,
+            &mut hs,
+            &c,
+            &signals,
+            |h, e| events.push(format!("{} {e:?}", h.name)),
+            |_| {},
+        )
+        .unwrap();
+        assert!(start.elapsed() < Duration::from_secs(1));
+        assert!(events[0].starts_with("10.0.0.1 Alive"), "{events:?}");
+        assert_eq!(
+            events[1..],
+            ["10.0.0.2 Unreachable", "10.0.0.3 Unreachable"],
+            "{events:?}"
+        );
+        assert_eq!((totals.sent, totals.received, totals.timeouts), (2, 1, 0));
+        assert_eq!(hs[2].sent, 0);
+    }
+
+    /// In count mode a stop prints no timeout for the pings still in flight.
+    #[test]
+    fn stop_in_count_mode_leaves_pings_in_flight() {
+        let signals = Signals::new();
+        let mut t = Signaller {
+            fake: Fake::new(&["10.0.0.1"]),
+            signals: &signals,
+            after: 4,
+            stop: true,
+        };
+        let mut hs = hosts(&["10.0.0.1", "10.0.0.2"]);
+        let mut c = cfg(Some(1000));
+        c.timeout = Duration::from_secs(5);
+        let mut timeouts = 0;
+        let totals = run(
+            &mut t,
+            &mut hs,
+            &c,
+            &signals,
+            |_, e| timeouts += matches!(e, Event::Timeout { .. }) as u32,
+            |_| {},
+        )
+        .unwrap();
+        assert_eq!(timeouts, 0);
+        assert_eq!((hs[1].sent, hs[1].received, hs[1].lost), (2, 0, 0));
+        assert_eq!(hs[1].loss_pct(), 100);
+        assert!(hs[0].sent < 5 && totals.elapsed < Duration::from_secs(1));
+    }
+
+    /// A snapshot shows the counts since the last one, which then start over.
+    /// Like fping, pings still waiting for a reply are left out.
+    #[test]
+    fn snapshot_shows_counts_since_the_last_one() {
+        let signals = Signals::new();
+        let mut t = Signaller {
+            fake: Fake::new(&["10.0.0.1"]),
+            signals: &signals,
+            after: 4,
+            stop: false,
+        };
+        let mut hs = hosts(&["10.0.0.1", "10.0.0.2"]);
+        let mut c = cfg(Some(4));
+        c.timeout = Duration::from_millis(500);
+        let mut seen = Vec::new();
+        run(
+            &mut t,
+            &mut hs,
+            &c,
+            &signals,
+            |_, _| {},
+            |hosts| {
+                seen.push(
+                    hosts
+                        .iter()
+                        .map(|h| (h.split.sent, h.split.received, h.split.min.is_some()))
+                        .collect::<Vec<_>>(),
+                )
+            },
+        )
+        .unwrap();
+        assert_eq!(seen, vec![vec![(2, 2, true), (0, 0, false)]]);
+        let after: Vec<_> = hs
+            .iter()
+            .map(|h| (h.split.sent, h.split.received))
+            .collect();
+        assert_eq!(after, vec![(2, 2), (4, 0)]);
+        assert_eq!((hs[0].sent, hs[0].received), (4, 4));
     }
 
     /// More probes in flight than there are sequence numbers must not hang.
@@ -870,11 +1101,18 @@ mod tests {
         let mut fake = Fake::new(&[]);
         let mut hs = hosts(&["10.0.0.2"]);
         let mut pings = Vec::new();
-        run(&mut fake, &mut hs, &cfg(Some(3)), |h, e| {
-            if let Event::Timeout { ping } = e {
-                pings.push((ping, h.lost, h.running_loss_pct()));
-            }
-        })
+        run(
+            &mut fake,
+            &mut hs,
+            &cfg(Some(3)),
+            &Signals::new(),
+            |h, e| {
+                if let Event::Timeout { ping } = e {
+                    pings.push((ping, h.lost, h.running_loss_pct()));
+                }
+            },
+            |_| {},
+        )
         .unwrap();
         assert_eq!(pings, vec![(0, 1, 100), (1, 2, 100), (2, 3, 100)]);
     }

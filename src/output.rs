@@ -3,7 +3,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use crate::arp::format_mac;
-use crate::engine::{Host, Totals};
+use crate::engine::{Host, Split, Totals};
 
 /// Milliseconds with about three significant digits, as fping prints them:
 /// 0.024, 1.46, 40.1, 120.
@@ -86,6 +86,41 @@ pub fn host_summary(name: &str, width: usize, h: &Host) -> String {
         s += &format!(", min/avg/max = {}/{}/{}", ms(min), ms(avg), ms(max));
     }
     s
+}
+
+/// A host's line in the interim report SIGQUIT prints, as fping prints it.
+pub fn split_summary(name: &str, width: usize, s: &Split) -> String {
+    let lost = s.sent - s.received.min(s.sent);
+    let pct = (lost as u64 * 100).checked_div(s.sent as u64).unwrap_or(0);
+    let mut line = format!(
+        "{name:<width$} : xmt/rcv/%loss = {}/{}/{pct}%",
+        s.sent, s.received
+    );
+    if let (Some(min), Some(avg), Some(max)) = (s.min, s.avg(), s.max) {
+        line += &format!(", min/avg/max = {}/{}/{}", ms(min), ms(avg), ms(max));
+    }
+    line
+}
+
+/// Seconds since the epoch.
+pub fn now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64)
+}
+
+/// Local time of day as `[HH:MM:SS]` shows it in the interim report.
+pub fn clock(secs: i64) -> String {
+    // SAFETY: localtime_r only writes the tm it is given.
+    let tm = unsafe {
+        let mut tm: libc::tm = std::mem::zeroed();
+        let t = secs as libc::time_t;
+        if libc::localtime_r(&t, &mut tm).is_null() {
+            return "--:--:--".into();
+        }
+        tm
+    };
+    format!("{:02}:{:02}:{:02}", tm.tm_hour, tm.tm_min, tm.tm_sec)
 }
 
 #[derive(Debug, Default, Clone)]
@@ -185,6 +220,38 @@ mod tests {
         assert_eq!(ms(us(40_150)), "40.1");
         assert_eq!(ms(us(120_247)), "120");
         assert_eq!(ms(us(1_100_000)), "1100");
+    }
+
+    #[test]
+    fn split_lines_like_fping() {
+        let us = Duration::from_micros;
+        let mut s = Split::default();
+        assert_eq!(split_summary("a", 3, &s), "a   : xmt/rcv/%loss = 0/0/0%");
+        s.sent = 3;
+        assert_eq!(split_summary("a", 1, &s), "a : xmt/rcv/%loss = 3/0/100%");
+        s.received = 2;
+        s.min = Some(us(20));
+        s.max = Some(us(60));
+        s.sum = us(80);
+        assert_eq!(
+            split_summary("a", 1, &s),
+            "a : xmt/rcv/%loss = 3/2/33%, min/avg/max = 0.020/0.040/0.060"
+        );
+    }
+
+    #[test]
+    fn clock_is_hours_minutes_seconds() {
+        let c = clock(now());
+        assert_eq!(c.len(), 8, "{c}");
+        assert!(
+            c.chars().enumerate().all(|(i, ch)| if i == 2 || i == 5 {
+                ch == ':'
+            } else {
+                ch.is_ascii_digit()
+            }),
+            "{c}"
+        );
+        assert_eq!(clock(i64::MAX), "--:--:--");
     }
 
     #[test]

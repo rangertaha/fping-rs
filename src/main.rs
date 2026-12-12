@@ -3,6 +3,7 @@ mod cli;
 mod engine;
 mod icmp;
 mod output;
+mod signals;
 mod targets;
 
 use std::fmt;
@@ -340,42 +341,60 @@ fn probe<T: Transport>(
 ) -> Result<engine::Totals> {
     let width = name_width(hosts);
     let text = !cli.json;
-    let totals = engine::run(t, hosts, cfg, |h, ev| {
-        if !text {
-            return;
-        }
-        match ev {
-            // -q hides the "is alive" lines but not the -a list, like fping.
-            Event::Alive { rtt } if !cli.unreachable && (cli.alive || !cli.quiet) => {
-                let rtt = cli.elapsed.then_some(rtt);
-                let bare = cli.alive;
-                out!("{}", output::alive_line(&h.name, bare, h.mac.as_ref(), rtt));
+    signals::install().context("catching signals")?;
+    let totals = engine::run(
+        t,
+        hosts,
+        cfg,
+        &signals::RECEIVED,
+        |h, ev| {
+            if !text {
+                return;
             }
-            Event::Unreachable if cli.unreachable => out!("{}", h.name),
-            Event::Unreachable if !cli.alive && !cli.quiet => {
-                out!("{}", output::unreachable_line(&h.name));
+            match ev {
+                // -q hides the "is alive" lines but not the -a list, like fping.
+                Event::Alive { rtt } if !cli.unreachable && (cli.alive || !cli.quiet) => {
+                    let rtt = cli.elapsed.then_some(rtt);
+                    let bare = cli.alive;
+                    out!("{}", output::alive_line(&h.name, bare, h.mac.as_ref(), rtt));
+                }
+                Event::Unreachable if cli.unreachable => out!("{}", h.name),
+                Event::Unreachable if !cli.alive && !cli.quiet => {
+                    out!("{}", output::unreachable_line(&h.name));
+                }
+                Event::Reply { ping, bytes, rtt } if per_ping_lines(cli) => {
+                    out!(
+                        "{}",
+                        output::reply_line(&h.name, width, ping, bytes, rtt, h)
+                    );
+                }
+                Event::Timeout { ping } if per_ping_lines(cli) => {
+                    out!("{}", output::timeout_line(&h.name, width, ping, h));
+                }
+                // Like fping, only the default output mode shows send errors.
+                Event::SendError { error } if per_ping_lines(cli) && cli.count.is_none() => {
+                    errln!(
+                        "{}: error while sending ping: {}",
+                        h.name,
+                        strip_os_error(&error)
+                    )
+                }
+                _ => {}
             }
-            Event::Reply { ping, bytes, rtt } if per_ping_lines(cli) => {
-                out!(
-                    "{}",
-                    output::reply_line(&h.name, width, ping, bytes, rtt, h)
-                );
+        },
+        |hosts| {
+            // SIGQUIT: counts since the last one, like fping.
+            if text && per_ping_lines(cli) {
+                errln!("");
             }
-            Event::Timeout { ping } if per_ping_lines(cli) => {
-                out!("{}", output::timeout_line(&h.name, width, ping, h));
+            errln!("[{}]", output::clock(output::now()));
+            for h in hosts {
+                errln!("{}", output::split_summary(&h.name, width, &h.split));
             }
-            // Like fping, only the default output mode shows send errors.
-            Event::SendError { error } if per_ping_lines(cli) && cli.count.is_none() => {
-                errln!(
-                    "{}: error while sending ping: {}",
-                    h.name,
-                    strip_os_error(&error)
-                )
-            }
-            _ => {}
-        }
-    })
-    .context("waiting for replies")?;
+        },
+    );
+    signals::restore();
+    let totals = totals.context("waiting for replies")?;
     Ok(totals)
 }
 

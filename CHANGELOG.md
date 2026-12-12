@@ -24,6 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Man page and bash, zsh and fish completions
 - Debian and RPM packages that set CAP_NET_RAW on install
 - Capabilities are dropped as soon as the sockets are open
+- Ctrl-C prints the results and summaries so far, and SIGQUIT prints interim counts, like fping
 
 [Unreleased]: https://github.com/rangertaha/fping-rs/compare/v0.1.0...HEAD
 [0.1.0]: https://github.com/rangertaha/fping-rs/releases/tag/v0.1.0

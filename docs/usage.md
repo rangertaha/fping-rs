@@ -110,6 +110,8 @@ fping-rs: ARP mode needs a packet socket, which needs CAP_NET_RAW (Operation not
 
 Run `fping-rs --help` or `man fping-rs` for all options. Errors go to stderr, results to stdout. There's no color output, so `NO_COLOR` has nothing to turn off apart from the help text.
 
+Like fping, Ctrl-C stops the run early and still prints the results, the count mode summary and `-s`, and SIGQUIT (`Ctrl-\`) prints the counts for each target since the last one without stopping.
+
 Exit codes:
 
 * 0 all targets alive
