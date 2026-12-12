@@ -464,3 +464,51 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod props {
+    use super::*;
+    use proptest::prelude::*;
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(256))]
+
+        #[test]
+        fn request_reply_round_trip(mac in any::<[u8; 6]>(), from in any::<u32>(), to in any::<u32>()) {
+            let (from, to) = (Ipv4Addr::from(from), Ipv4Addr::from(to));
+            let mut p = request(mac, from, to);
+            prop_assert!(parse_reply(&p).is_none());
+            p[7] = OP_REPLY as u8;
+            let want = ArpReply { sender_mac: mac, sender_ip: from, target_ip: to };
+            prop_assert_eq!(parse_reply(&p), Some(want));
+        }
+
+        #[test]
+        fn parser_never_panics(buf in prop::collection::vec(any::<u8>(), 0..64)) {
+            if let Some(r) = parse_reply(&buf) {
+                prop_assert!(buf.len() >= ARP_LEN);
+                prop_assert_eq!(&buf[8..14], &r.sender_mac[..]);
+            }
+        }
+
+        #[test]
+        fn mac_text_round_trip(mac in any::<[u8; 6]>()) {
+            let s = format_mac(&mac);
+            prop_assert_eq!(s.len(), 17);
+            let back: Vec<u8> = s.split(':').map(|b| u8::from_str_radix(b, 16).unwrap()).collect();
+            prop_assert_eq!(back, mac.to_vec());
+        }
+
+        #[test]
+        fn contains_matches_mask(addr in any::<u32>(), ip in any::<u32>(), prefix in 0u32..=32) {
+            let mask = if prefix == 0 { 0 } else { u32::MAX << (32 - prefix) };
+            let iface = Interface {
+                addr: Some((Ipv4Addr::from(addr), Ipv4Addr::from(mask))),
+                ..Default::default()
+            };
+            let same = (addr ^ ip) & mask == 0;
+            prop_assert_eq!(iface.contains(Ipv4Addr::from(ip)), same);
+            prop_assert!(iface.contains(Ipv4Addr::from(addr)));
+        }
+    }
+}

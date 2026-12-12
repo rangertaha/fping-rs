@@ -324,3 +324,98 @@ mod tests {
         assert!(parse_echo_reply(&pkt, true, false).is_none());
     }
 }
+
+#[cfg(test)]
+mod props {
+    use super::*;
+    use proptest::prelude::*;
+
+    /// RFC 1071 sum, folded once at the end from a 64-bit total.
+    fn reference_checksum(data: &[u8]) -> u16 {
+        let mut sum: u64 = 0;
+        for (i, b) in data.iter().enumerate() {
+            sum += if i % 2 == 0 {
+                (*b as u64) << 8
+            } else {
+                *b as u64
+            };
+        }
+        while sum > 0xffff {
+            sum = (sum & 0xffff) + (sum >> 16);
+        }
+        !(sum as u16)
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(256))]
+
+        #[test]
+        fn checksum_matches_reference(data in prop::collection::vec(any::<u8>(), 0..3000)) {
+            prop_assert_eq!(checksum(&data), reference_checksum(&data));
+        }
+
+        /// Storing the checksum in an even-length message makes it sum to zero.
+        #[test]
+        fn checksum_verifies(mut data in prop::collection::vec(any::<u8>(), 2..1500)) {
+            if data.len() % 2 == 1 {
+                data.push(0);
+            }
+            data[0] = 0;
+            data[1] = 0;
+            let sum = checksum(&data);
+            data[..2].copy_from_slice(&sum.to_be_bytes());
+            prop_assert_eq!(checksum(&data), 0);
+        }
+
+        #[test]
+        fn request_reply_round_trip(
+            v6 in any::<bool>(),
+            ident in any::<u16>(),
+            seq in any::<u16>(),
+            len in 0usize..2000,
+        ) {
+            let mut pkt = echo_request(v6, ident, seq, len);
+            prop_assert_eq!(pkt.len(), HEADER_LEN + len);
+            prop_assert_eq!(pkt[0], if v6 { ECHO_REQUEST_V6 } else { ECHO_REQUEST_V4 });
+            if !v6 {
+                prop_assert_eq!(checksum(&pkt), 0);
+            }
+            // A request is never taken for a reply.
+            prop_assert!(parse_echo_reply(&pkt, v6, false).is_none());
+            pkt[0] = if v6 { ECHO_REPLY_V6 } else { ECHO_REPLY_V4 };
+            let want = EchoReply { ident, seq, len: HEADER_LEN + len };
+            prop_assert_eq!(parse_echo_reply(&pkt, v6, false), Some(want));
+        }
+
+        /// Raw IPv4 sockets put the IP header, with options, in front.
+        #[test]
+        fn reply_after_ip_header(
+            ihl in 5u8..=15,
+            ident in any::<u16>(),
+            seq in any::<u16>(),
+            len in 0usize..200,
+        ) {
+            let mut buf = vec![0u8; ihl as usize * 4];
+            buf[0] = 0x40 | ihl;
+            buf[9] = 1;
+            let mut icmp = echo_request(false, ident, seq, len);
+            icmp[0] = ECHO_REPLY_V4;
+            buf.extend_from_slice(&icmp);
+            let r = parse_echo_reply(&buf, false, true).unwrap();
+            prop_assert_eq!((r.ident, r.seq, r.len), (ident, seq, HEADER_LEN + len));
+        }
+
+        /// Whatever arrives on the socket, the parser returns instead of panicking,
+        /// and a reply it accepts fits in what was received.
+        #[test]
+        fn parser_never_panics(
+            buf in prop::collection::vec(any::<u8>(), 0..128),
+            v6 in any::<bool>(),
+            ip_header in any::<bool>(),
+        ) {
+            if let Some(r) = parse_echo_reply(&buf, v6, ip_header) {
+                prop_assert!(r.len >= HEADER_LEN && r.len <= buf.len());
+            }
+        }
+    }
+}
