@@ -207,7 +207,9 @@ pub fn run<T: Transport>(
         }
 
         // Send whatever is due, keeping at least `interval` between packets.
-        // Stop after a burst so replies get read before the socket buffer fills.
+        // Stop after a burst so replies get read before the socket buffer fills,
+        // or when every sequence number is in flight.
+        let mut seqs_full = false;
         for _ in 0..BURST {
             while let Some(&Reverse((at, i))) = sends.peek() {
                 if hosts[i].done || hosts[i].next_send != Some(at) {
@@ -221,6 +223,10 @@ pub fn run<T: Transport>(
             };
             let now = Instant::now();
             if at > now || last_send.is_some_and(|l| now < l + cfg.interval) {
+                break;
+            }
+            if probes.len() > u16::MAX as usize {
+                seqs_full = true;
                 break;
             }
             sends.pop();
@@ -277,7 +283,7 @@ pub fn run<T: Transport>(
         // Sleep until the next send or deadline, unless replies arrive first.
         let now = Instant::now();
         let mut wake = deadlines.peek().map(|r| r.0.0);
-        if let Some(&Reverse((at, _))) = sends.peek() {
+        if let Some(&Reverse((at, _))) = sends.peek().filter(|_| !seqs_full) {
             let at = match last_send {
                 Some(l) => at.max(l + cfg.interval),
                 None => at,
@@ -586,6 +592,46 @@ mod tests {
         assert_eq!(names(&events, "senderror").len(), 1);
         assert_eq!(names(&events, "unreachable").len(), 1);
         assert!(hs[0].error.as_deref().unwrap().contains("unreachable"));
+    }
+
+    /// More probes in flight than there are sequence numbers must not hang.
+    #[test]
+    fn more_probes_than_sequence_numbers() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut fake = Fake::new(&[]);
+            let mut hs: Vec<Host> = (0..70_000u32)
+                .map(|i| {
+                    let a = IpAddr::from(std::net::Ipv4Addr::from(0x0a00_0000 + i));
+                    Host::new(a.to_string(), a, 0)
+                })
+                .collect();
+            let mut c = cfg(None);
+            c.retries = 0;
+            c.interval = Duration::ZERO;
+            c.timeout = Duration::from_secs(3);
+            let (totals, events) = collect(&mut fake, &mut hs, &c);
+            let mut live: HashMap<u16, Instant> = HashMap::new();
+            let mut reused_early = 0;
+            for &(_, seq, at) in &fake.sends {
+                if live.get(&seq).is_some_and(|&t| at < t + c.timeout) {
+                    reused_early += 1;
+                }
+                live.insert(seq, at);
+            }
+            tx.send((
+                totals.sent,
+                names(&events, "unreachable").len(),
+                reused_early,
+            ))
+            .unwrap();
+        });
+        let (sent, unreachable, reused_early) = rx
+            .recv_timeout(Duration::from_secs(30))
+            .expect("engine hung with all sequence numbers in use");
+        assert_eq!(sent, 70_000);
+        assert_eq!(unreachable, 70_000);
+        assert_eq!(reused_early, 0);
     }
 
     #[test]
