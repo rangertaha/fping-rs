@@ -118,12 +118,15 @@ fn collect_targets(cli: &Cli) -> Result<Vec<String>> {
 
     let room = MAX_TARGETS - tokens.len();
     let list = match cli.file.as_deref() {
-        Some("-") => Some(targets::read_list(io::stdin().lock(), room).context("reading stdin")?),
+        Some(path) if path.as_os_str() == "-" => {
+            Some(targets::read_list(io::stdin().lock(), room).context("reading stdin")?)
+        }
         Some(path) => {
-            let f = std::fs::File::open(path).with_context(|| format!("opening {path}"))?;
+            let shown = path.display();
+            let f = std::fs::File::open(path).with_context(|| format!("opening {shown}"))?;
             Some(
                 targets::read_list(io::BufReader::new(f), room)
-                    .with_context(|| format!("reading {path}"))?,
+                    .with_context(|| format!("reading {shown}"))?,
             )
         }
         None if cli.targets.is_empty() && !io::stdin().is_terminal() => {

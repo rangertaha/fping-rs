@@ -20,7 +20,7 @@ pub struct Cli {
 
     /// Read targets from a file, one per line ("-" for stdin)
     #[arg(short = 'f', long, value_name = "FILE")]
-    pub file: Option<String>,
+    pub file: Option<std::path::PathBuf>,
 
     /// Send this many pings to each target and print per-ping results
     #[arg(short = 'c', long, value_parser = clap::value_parser!(u32).range(1..))]

@@ -348,6 +348,37 @@ fn unreadable_file_exit_4() {
     );
 }
 
+/// File names don't have to be UTF-8, and a target file with a bad target
+/// in it is a usage error that names the target.
+#[test]
+fn file_name_not_utf8() {
+    use std::os::unix::ffi::OsStrExt;
+    let dir = std::env::temp_dir().join(format!("fping-rs-test-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join(std::ffi::OsStr::from_bytes(b"hosts-\xff"));
+    std::fs::write(&path, "10.0.0.9-10.0.0.1\n").unwrap();
+    let o = Command::new(BIN)
+        .arg("-f")
+        .arg(&path)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(o.status.code(), Some(3), "{}", stderr(&o));
+    assert!(stderr(&o).contains("10.0.0.9 10.0.0.1"), "{}", stderr(&o));
+    let o = Command::new(BIN)
+        .arg("-f")
+        .arg(std::ffi::OsStr::from_bytes(b"/nonexistent/\xff"))
+        .output()
+        .unwrap();
+    assert_eq!(o.status.code(), Some(4), "{}", stderr(&o));
+    assert!(
+        stderr(&o).starts_with("fping-rs: opening /nonexistent/\u{fffd}: "),
+        "{}",
+        stderr(&o)
+    );
+}
+
 /// Backoff values that aren't numbers in range, including NaN and infinity,
 /// are refused before anything is sent.
 #[test]
