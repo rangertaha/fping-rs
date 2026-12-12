@@ -401,6 +401,47 @@ mod tests {
     }
 
     #[test]
+    fn interface_errors_name_the_problem() {
+        let up = libc::IFF_UP as u32;
+        let t = |s: &str| s.parse::<Ipv4Addr>().unwrap();
+        let err = |list: &[Interface], name, target| {
+            pick_interface(list, name, t(target))
+                .unwrap_err()
+                .to_string()
+        };
+        let mut tun = iface("tun0", up, "10.4.0.1", "255.255.255.0");
+        tun.mac = None;
+        assert_eq!(
+            err(&[tun], None, "10.4.0.2"),
+            "interface tun0 has no MAC or IPv4 address"
+        );
+        let noarp = iface(
+            "wg0",
+            up | libc::IFF_NOARP as u32,
+            "10.5.0.1",
+            "255.255.255.0",
+        );
+        assert_eq!(
+            err(&[noarp], None, "10.5.0.2"),
+            "interface wg0 does not use ARP"
+        );
+        let down = iface("eth1", 0, "10.2.0.5", "255.255.255.0");
+        assert_eq!(err(&[down], None, "10.2.0.9"), "interface eth1 is down");
+        assert_eq!(
+            err(&[], Some("nope"), "10.2.0.9"),
+            "interface nope not found"
+        );
+        assert_eq!(
+            err(&[], None, "10.2.0.9"),
+            "no local interface has a subnet containing 10.2.0.9, use -I to pick one"
+        );
+        // No address at all never contains a target.
+        let mut bare = iface("eth2", up, "10.6.0.1", "255.255.255.0");
+        bare.addr = None;
+        assert!(!bare.contains(t("10.6.0.1")));
+    }
+
+    #[test]
     fn targets_must_share_the_interface_subnet() {
         let eth0 = iface("eth0", libc::IFF_UP as u32, "10.1.0.5", "255.255.255.0");
         let t = |s: &str| s.parse::<Ipv4Addr>().unwrap();

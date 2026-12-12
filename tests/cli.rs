@@ -423,6 +423,48 @@ fn netns_send_error_hidden_by_filters_and_count() {
     }
 }
 
+/// Without CAP_NET_RAW and outside ping_group_range, every mode stops with
+/// exit 4 and says how to fix it. setpriv drops CAP_NET_RAW in the namespace.
+#[test]
+#[ignore = "needs unprivileged user namespaces; run with --ignored"]
+fn netns_no_privileges() {
+    if !netns_ok() {
+        return;
+    }
+    let drop = "setpriv --bounding-set -net_raw --inh-caps -net_raw";
+    let o = in_netns(&format!(
+        r#"ip link set lo up; command -v setpriv >/dev/null || exit 77; {drop} "$1" -r 0 127.0.0.1"#
+    ));
+    if o.status.code() == Some(77) {
+        eprintln!("skipping: setpriv not available");
+        return;
+    }
+    assert_eq!(o.status.code(), Some(4), "{}", stderr(&o));
+    let err = stderr(&o);
+    assert!(
+        err.starts_with("fping-rs: cannot open IPv4 ICMP raw socket: "),
+        "{err}"
+    );
+    assert!(err.contains("net.ipv4.ping_group_range (now \""), "{err}");
+    assert!(err.contains("sudo setcap cap_net_raw+ep "), "{err}");
+
+    let o = in_netns(&format!(r#"{drop} "$1" --raw -r 0 ::1"#));
+    assert_eq!(o.status.code(), Some(4));
+    assert_eq!(
+        stderr(&o),
+        "fping-rs: cannot open IPv6 ICMP raw socket: Operation not permitted (os error 1); \
+         raw sockets need CAP_NET_RAW\n"
+    );
+
+    let o = in_netns(&format!(r#"{drop} "$1" --arp 10.0.0.1"#));
+    assert_eq!(o.status.code(), Some(4));
+    assert!(
+        stderr(&o).starts_with("fping-rs: ARP mode needs a packet socket, which needs CAP_NET_RAW"),
+        "{}",
+        stderr(&o)
+    );
+}
+
 /// ARP over a veth pair between two throwaway namespaces.
 #[test]
 #[ignore = "needs unprivileged user namespaces; run with --ignored"]

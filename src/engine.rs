@@ -592,6 +592,40 @@ mod tests {
         assert_eq!(hs[1].received, 0);
     }
 
+    /// An ARP reply nobody asked for (no probe pending for that address)
+    /// must not mark anything alive.
+    #[test]
+    fn unsolicited_reply_without_seq_is_ignored() {
+        struct Chatty(Vec<Reply>);
+        impl Transport for Chatty {
+            fn send(&mut self, _addr: IpAddr, _scope: u32, _seq: u16) -> io::Result<()> {
+                self.0.push(Reply {
+                    from: "10.0.0.99".parse().unwrap(),
+                    seq: None,
+                    bytes: 28,
+                    mac: Some([2, 0, 0, 0, 0, 9]),
+                    at: Instant::now(),
+                });
+                Ok(())
+            }
+            fn wait(&mut self, timeout: Duration) -> io::Result<Vec<Reply>> {
+                std::thread::sleep(timeout.min(Duration::from_millis(5)));
+                Ok(std::mem::take(&mut self.0))
+            }
+        }
+        let mut hs = hosts(&["10.0.0.1"]);
+        let mut c = cfg(Some(2));
+        c.timeout = Duration::from_millis(10);
+        let mut replies = 0;
+        let totals = run(&mut Chatty(Vec::new()), &mut hs, &c, |_, e| {
+            replies += matches!(e, Event::Reply { .. }) as u32
+        })
+        .unwrap();
+        assert_eq!(replies, 0);
+        assert_eq!((hs[0].received, hs[0].mac), (0, None));
+        assert_eq!(totals.timeouts, 2);
+    }
+
     #[test]
     fn reply_from_wrong_address_is_ignored() {
         struct Liar(Vec<Reply>);
@@ -733,6 +767,18 @@ mod tests {
         assert_eq!(names(&events, "timeout").len(), 0);
         assert_eq!((hs[0].sent, hs[0].received, hs[0].loss_pct()), (3, 0, 100));
         assert_eq!(totals.timeouts, 0);
+    }
+
+    #[test]
+    fn mapped_ipv4_replies_match() {
+        assert!(same_addr(
+            "::ffff:127.0.0.1".parse().unwrap(),
+            "127.0.0.1".parse().unwrap()
+        ));
+        assert!(!same_addr(
+            "127.0.0.1".parse().unwrap(),
+            "127.0.0.2".parse().unwrap()
+        ));
     }
 
     #[test]
