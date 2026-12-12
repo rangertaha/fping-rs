@@ -103,17 +103,21 @@ fn collect_targets(cli: &Cli) -> Result<Vec<String>> {
     }
 
     let list = match cli.file.as_deref() {
-        Some("-") => Some(targets::read_list(io::stdin().lock()).context("reading stdin")?),
+        Some("-") => Some(
+            targets::read_list(io::stdin().lock(), targets::MAX_TARGETS as usize)
+                .context("reading stdin")?,
+        ),
         Some(path) => {
             let f = std::fs::File::open(path).with_context(|| format!("opening {path}"))?;
             Some(
-                targets::read_list(io::BufReader::new(f))
+                targets::read_list(io::BufReader::new(f), targets::MAX_TARGETS as usize)
                     .with_context(|| format!("reading {path}"))?,
             )
         }
-        None if cli.targets.is_empty() && !io::stdin().is_terminal() => {
-            Some(targets::read_list(io::stdin().lock()).context("reading stdin")?)
-        }
+        None if cli.targets.is_empty() && !io::stdin().is_terminal() => Some(
+            targets::read_list(io::stdin().lock(), targets::MAX_TARGETS as usize)
+                .context("reading stdin")?,
+        ),
         None => None,
     };
     for t in list.into_iter().flatten() {

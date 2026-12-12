@@ -1,4 +1,4 @@
-use std::io::BufRead;
+use std::io::{BufRead, Read};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, ToSocketAddrs};
 
 use crate::UsageError;
@@ -147,14 +147,30 @@ fn span(first: u128, last: u128, make: impl Fn(u128) -> IpAddr) -> Result<Vec<Ip
     Ok((first..=last).map(make).collect())
 }
 
+/// Longest part of a line kept from a target list. The rest of a longer
+/// line is skipped, so input without newlines (like /dev/zero) can't fill
+/// memory.
+pub const MAX_LINE: usize = 4096;
+
 /// Reads one target per line. Blank lines and `#` comments are skipped.
 /// A line that isn't UTF-8 becomes a name that won't resolve, instead of
-/// failing the whole list.
-pub fn read_list(reader: impl BufRead) -> std::io::Result<Vec<String>> {
+/// failing the whole list. Stops after `max + 1` targets, which is enough
+/// for the caller to see the list is too long.
+pub fn read_list(mut reader: impl BufRead, max: usize) -> std::io::Result<Vec<String>> {
     let mut out = Vec::new();
-    for line in reader.split(b'\n') {
-        let line = line?;
-        let line = String::from_utf8_lossy(&line);
+    let mut buf = Vec::new();
+    while out.len() <= max {
+        buf.clear();
+        let n = (&mut reader)
+            .take(MAX_LINE as u64)
+            .read_until(b'\n', &mut buf)?;
+        if n == 0 {
+            break;
+        }
+        if n == MAX_LINE && buf.last() != Some(&b'\n') {
+            reader.skip_until(b'\n')?;
+        }
+        let line = String::from_utf8_lossy(&buf);
         let line = line.split('#').next().unwrap_or("").trim();
         if let Some(word) = line.split_whitespace().next() {
             out.push(word.to_string());
@@ -337,14 +353,38 @@ mod tests {
     #[test]
     fn list_parsing() {
         let input = "127.0.0.1\n\n# comment\n  ::1   extra\nlocalhost # trailing\n";
-        let list = read_list(input.as_bytes()).unwrap();
+        let list = read_list(input.as_bytes(), 10).unwrap();
         assert_eq!(list, vec!["127.0.0.1", "::1", "localhost"]);
+    }
+
+    /// A list without newlines, like /dev/zero, must not be read into one
+    /// endless line: only the start of a long line is kept.
+    #[test]
+    fn long_lines_are_cut() {
+        let long = std::io::repeat(b'a').take(10 << 20);
+        let input = long.chain(&b" 127.0.0.9\n127.0.0.1\n"[..]);
+        let list = read_list(std::io::BufReader::new(input), 10).unwrap();
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0], "a".repeat(MAX_LINE));
+        assert_eq!(list[1], "127.0.0.1");
+    }
+
+    /// Reading stops one entry past the limit, so the caller can refuse the
+    /// list without holding all of an endless input.
+    #[test]
+    fn reading_stops_past_the_limit() {
+        let input = "127.0.0.1\n127.0.0.2\n# skip\n127.0.0.3\n127.0.0.4\n";
+        assert_eq!(
+            read_list(input.as_bytes(), 2).unwrap(),
+            vec!["127.0.0.1", "127.0.0.2", "127.0.0.3"]
+        );
+        assert_eq!(read_list(input.as_bytes(), 0).unwrap(), vec!["127.0.0.1"]);
     }
 
     #[test]
     fn list_with_invalid_utf8_keeps_other_lines() {
         let input: &[u8] = b"127.0.0.1\r\n\xff\xfe\n127.0.0.2\n";
-        let list = read_list(input).unwrap();
+        let list = read_list(input, 10).unwrap();
         assert_eq!(list, vec!["127.0.0.1", "\u{fffd}\u{fffd}", "127.0.0.2"]);
     }
 
