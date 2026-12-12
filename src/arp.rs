@@ -170,6 +170,23 @@ pub fn pick_interface(
     Ok(iface.clone())
 }
 
+/// Without -I every target has to be on the subnet of the interface picked
+/// for the first one: a request for any other address goes out on the wrong
+/// link and can never be answered there.
+pub fn check_same_subnet(iface: &Interface, targets: &[Ipv4Addr]) -> Result<()> {
+    match targets.iter().find(|&&t| !iface.contains(t)) {
+        Some(t) => bail!(
+            "{t} is not on the subnet of {} ({}), ping it separately or use -I to pick an interface",
+            iface.name,
+            iface
+                .addr
+                .map(|(a, m)| format!("{a}/{}", u32::from(m).count_ones()))
+                .unwrap_or_default()
+        ),
+        None => Ok(()),
+    }
+}
+
 /// ARP requests over an AF_PACKET datagram socket. Needs CAP_NET_RAW.
 pub struct ArpTransport {
     fd: OwnedFd,
@@ -380,6 +397,20 @@ mod tests {
                 .unwrap()
                 .name,
             "eth0"
+        );
+    }
+
+    #[test]
+    fn targets_must_share_the_interface_subnet() {
+        let eth0 = iface("eth0", libc::IFF_UP as u32, "10.1.0.5", "255.255.255.0");
+        let t = |s: &str| s.parse::<Ipv4Addr>().unwrap();
+        assert!(check_same_subnet(&eth0, &[t("10.1.0.9"), t("10.1.0.200")]).is_ok());
+        let err = check_same_subnet(&eth0, &[t("10.1.0.9"), t("10.2.0.7")])
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.starts_with("10.2.0.7 is not on the subnet of eth0 (10.1.0.5/24)"),
+            "{err}"
         );
     }
 

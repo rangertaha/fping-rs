@@ -188,6 +188,16 @@ fn run(cli: Cli) -> Result<u8> {
             unreachable!("ARP mode resolves IPv4 only")
         };
         let mut t = arp::ArpTransport::open(cli.interface.as_deref(), first)?;
+        if cli.interface.is_none() {
+            let addrs: Vec<_> = hosts
+                .iter()
+                .filter_map(|h| match h.addr {
+                    IpAddr::V4(a) => Some(a),
+                    IpAddr::V6(_) => None,
+                })
+                .collect();
+            arp::check_same_subnet(&t.iface, &addrs)?;
+        }
         if !cli.json {
             errln!(
                 "fping-rs: ARP on {} ({})",

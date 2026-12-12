@@ -160,7 +160,7 @@ $ fping-rs --json -c 2 -p 100 127.0.0.1
 }
 ```
 
-ARP mode sends ARP requests on the interface whose subnet holds the target, or the one given with `-I`. I've only tested it inside network namespaces with a veth pair (no root needed for that), not on a real LAN:
+ARP mode sends ARP requests on the interface whose subnet holds the target, or the one given with `-I`. Without `-I` all targets have to be on that one subnet. I've only tested it inside network namespaces with a veth pair (no root needed for that), not on a real LAN:
 
 ```
 $ fping-rs --arp -e 10.9.0.2 10.9.0.77

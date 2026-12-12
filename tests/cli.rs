@@ -302,15 +302,24 @@ fn netns_send_error_gives_up_at_once() {
     assert_eq!(o.status.code(), Some(1), "{}", stderr(&o));
     assert_eq!(stdout(&o), "10.255.0.1 is unreachable\n");
     let err = stderr(&o);
-    assert!(err.contains("       0 timeouts (waiting for response)\n"), "{err}");
+    assert!(
+        err.contains("       0 timeouts (waiting for response)\n"),
+        "{err}"
+    );
     assert!(err.contains("       1 ICMP Echo requests sent\n"), "{err}");
 
     let o = in_netns(r#"ip link set lo up; "$1" -s -c 3 -p 100 -t 1000 10.255.0.1"#);
     assert_eq!(o.status.code(), Some(1), "{}", stderr(&o));
     assert_eq!(stdout(&o), "");
     let err = stderr(&o);
-    assert!(err.contains("10.255.0.1 : xmt/rcv/%loss = 3/0/100%\n"), "{err}");
-    assert!(err.contains("       0 timeouts (waiting for response)\n"), "{err}");
+    assert!(
+        err.contains("10.255.0.1 : xmt/rcv/%loss = 3/0/100%\n"),
+        "{err}"
+    );
+    assert!(
+        err.contains("       0 timeouts (waiting for response)\n"),
+        "{err}"
+    );
 }
 
 /// ARP over a veth pair between two throwaway namespaces.
@@ -343,6 +352,33 @@ fn netns_arp() {
     assert_eq!(v["targets"][0]["status"], "alive");
     assert_eq!(v["targets"][0]["mac"].as_str().unwrap().len(), 17);
     assert_eq!(v["targets"][1]["status"], "unreachable");
+}
+
+/// Without -I, a target off the picked interface's subnet is an error rather
+/// than a request sent on the wrong link.
+#[test]
+#[ignore = "needs unprivileged user namespaces; run with --ignored"]
+fn netns_arp_targets_on_two_subnets() {
+    if !netns_ok() {
+        return;
+    }
+    let script = r#"
+        ip link set lo up
+        ip link add v0 type veth peer name v1 || exit 99
+        ip link add w0 type veth peer name w1 || exit 99
+        ip addr add 10.9.0.1/24 dev v0
+        ip addr add 10.8.0.1/24 dev w0
+        for l in v0 v1 w0 w1; do ip link set $l up; done
+        "$1" --arp -t 100 -r 0 10.9.0.2 10.8.0.2
+    "#;
+    let o = in_netns(script);
+    assert_eq!(o.status.code(), Some(4), "{}", stderr(&o));
+    assert_eq!(stdout(&o), "");
+    assert!(
+        stderr(&o).contains("10.8.0.2 is not on the subnet of v0 (10.9.0.1/24)"),
+        "{}",
+        stderr(&o)
+    );
 }
 
 /// A closed stdout (like `| head -1`) ends the run quietly instead of panicking.
