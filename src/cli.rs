@@ -1,0 +1,103 @@
+// Kept free of crate-internal imports so examples/gen_assets.rs can include it.
+
+use clap::Parser;
+
+#[derive(Parser, Debug)]
+#[command(
+    name = "fping-rs",
+    version,
+    about = "Ping many hosts in parallel with ICMP echo or ARP",
+    after_help = "Exit status: 0 all alive, 1 some unreachable, 2 address not found, \
+                  3 invalid arguments, 4 system error."
+)]
+pub struct Cli {
+    /// Hosts, addresses, CIDR blocks (10.0.0.0/24) or ranges (10.0.0.1-10.0.0.9, 10.0.0.1-9)
+    pub targets: Vec<String>,
+
+    /// Generate targets from a CIDR block, a range, or a start and end address
+    #[arg(short = 'g', long)]
+    pub generate: bool,
+
+    /// Read targets from a file, one per line ("-" for stdin)
+    #[arg(short = 'f', long, value_name = "FILE")]
+    pub file: Option<String>,
+
+    /// Send this many pings to each target and print per-ping results
+    #[arg(short = 'c', long, value_parser = clap::value_parser!(u32).range(1..))]
+    pub count: Option<u32>,
+
+    /// Time between pings to the same target, in ms
+    #[arg(short = 'p', long, value_name = "MS", default_value_t = 1000,
+          value_parser = clap::value_parser!(u64).range(1..))]
+    pub period: u64,
+
+    /// Time to wait for a reply, in ms
+    #[arg(short = 't', long, value_name = "MS", default_value_t = 500,
+          value_parser = clap::value_parser!(u64).range(1..))]
+    pub timeout: u64,
+
+    /// Retries per target when not using -c
+    #[arg(short = 'r', long, default_value_t = 3)]
+    pub retries: u32,
+
+    /// Multiply the timeout by this after each retry
+    #[arg(short = 'B', long, default_value_t = 1.5)]
+    pub backoff: f64,
+
+    /// Minimum time between any two packets sent, in ms
+    #[arg(short = 'i', long, value_name = "MS", default_value_t = 10)]
+    pub interval: u64,
+
+    /// ICMP payload size in bytes
+    #[arg(short = 'b', long, value_name = "BYTES", default_value_t = 56,
+          value_parser = clap::value_parser!(u16).range(0..=65000))]
+    pub size: u16,
+
+    /// Show only alive targets
+    #[arg(short = 'a', long, conflicts_with = "unreachable")]
+    pub alive: bool,
+
+    /// Show only unreachable targets
+    #[arg(short = 'u', long)]
+    pub unreachable: bool,
+
+    /// Print summary statistics to stderr when done
+    #[arg(short = 's', long)]
+    pub stats: bool,
+
+    /// Show the round trip time of the reply that marked a target alive
+    #[arg(short = 'e', long)]
+    pub elapsed: bool,
+
+    /// Don't print per-ping results in -c mode
+    #[arg(short = 'q', long)]
+    pub quiet: bool,
+
+    /// Show addresses instead of the names given
+    #[arg(short = 'A', long)]
+    pub addr: bool,
+
+    /// Use IPv4 only
+    #[arg(short = '4', long, conflicts_with = "ipv6")]
+    pub ipv4: bool,
+
+    /// Use IPv6 only
+    #[arg(short = '6', long)]
+    pub ipv6: bool,
+
+    /// Print results as JSON on stdout when done
+    #[arg(long)]
+    pub json: bool,
+
+    /// Send ARP requests instead of ICMP (IPv4, local subnet, needs CAP_NET_RAW)
+    #[arg(long, conflicts_with_all = ["ipv6", "raw"])]
+    pub arp: bool,
+
+    /// Interface for ARP mode
+    #[arg(short = 'I', long, value_name = "IFACE", requires = "arp")]
+    pub interface: Option<String>,
+
+    /// Use raw ICMP sockets even if unprivileged ones are allowed
+    #[arg(long)]
+    pub raw: bool,
+}
