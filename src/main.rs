@@ -150,7 +150,7 @@ fn run(cli: Cli) -> Result<u8> {
     let cfg = Config {
         count: cli.count,
         period: Duration::from_millis(cli.period),
-        timeout: Duration::from_millis(cli.timeout),
+        timeout: Duration::from_millis(cli.timeout_ms()),
         retries: cli.retries,
         backoff: cli.backoff,
         interval: Duration::from_millis(cli.interval),

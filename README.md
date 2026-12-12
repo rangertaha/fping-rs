@@ -101,7 +101,7 @@ $ fping-rs -u -t 100 -r 1 127.0.0.1 192.0.2.1 192.0.2.2
 192.0.2.2
 ```
 
-Count mode sends `-c` pings to each target, `-p` ms apart, and prints the per-target summary to stderr.
+Count mode sends `-c` pings to each target, `-p` ms apart, and prints the per-target summary to stderr. Like fping, it waits up to the `-p` period (at most 2000 ms) for each reply unless `-t` is given.
 
 ```
 $ fping-rs -c 3 127.0.0.1 ::1

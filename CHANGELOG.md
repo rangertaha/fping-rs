@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - ARP mode (`--arp`, `-I`) for hosts on a local subnet
 - Targets from arguments, CIDR blocks, start-end ranges, files and stdin
 - Options `-c`, `-p`, `-t`, `-r`, `-B`, `-i`, `-b`, `-a`, `-u`, `-s`, `-e`, `-q`, `-A`, `-4`, `-6`
+- Count mode waits up to the `-p` period (at most 2000 ms) for replies unless `-t` is given, like fping
 - JSON output with `--json`
 - fping style exit codes
 - Man page and bash, zsh and fish completions

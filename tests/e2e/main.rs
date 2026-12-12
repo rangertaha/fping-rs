@@ -224,3 +224,31 @@ fn testnet_timeout_and_backoff_timing() {
     assert!(took >= std::time::Duration::from_millis(470), "{took:?}");
     assert!(took < std::time::Duration::from_millis(3000), "{took:?}");
 }
+
+/// In count mode the default timeout is the -p period (up to 2000 ms), so a
+/// 700 ms round trip with -p 1000 counts as a reply. Needs netem for the delay.
+#[test]
+fn count_mode_default_timeout_follows_period() {
+    let ns = Command::new("unshare").args(["-rn", "true"]).status();
+    if !ns.is_ok_and(|s| s.success()) {
+        eprintln!("skipping: cannot create an isolated network namespace");
+        return;
+    }
+    let o = Command::new("unshare")
+        .args(["-rn", "sh", "-c"])
+        .arg(
+            "ip link set lo up && tc qdisc add dev lo root netem delay 350ms || exit 77; \
+             exec \"$@\"",
+        )
+        .args(["sh", BIN, "-q", "-c", "1", "-p", "1000", "127.0.0.1"])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    if o.status.code() == Some(77) {
+        eprintln!("skipping: netem not available");
+        return;
+    }
+    let e = err(&o);
+    assert!(e.contains("127.0.0.1 : xmt/rcv/%loss = 1/1/0%"), "{e}");
+    assert_eq!(o.status.code(), Some(0), "{e}");
+}

@@ -31,10 +31,10 @@ pub struct Cli {
           value_parser = clap::value_parser!(u64).range(1..))]
     pub period: u64,
 
-    /// Time to wait for a reply, in ms
-    #[arg(short = 't', long, value_name = "MS", default_value_t = 500,
+    /// Time to wait for a reply, in ms [default: 500, or with -c the -p period up to 2000]
+    #[arg(short = 't', long, value_name = "MS",
           value_parser = clap::value_parser!(u64).range(1..))]
-    pub timeout: u64,
+    pub timeout: Option<u64>,
 
     /// Retries per target when not using -c
     #[arg(short = 'r', long, default_value_t = 3)]
@@ -100,4 +100,38 @@ pub struct Cli {
     /// Use raw ICMP sockets even if unprivileged ones are allowed
     #[arg(long)]
     pub raw: bool,
+}
+
+impl Cli {
+    /// The -t value, or fping's default: 500 ms, or in count mode the -p
+    /// period up to 2000 ms.
+    pub fn timeout_ms(&self) -> u64 {
+        match (self.timeout, self.count) {
+            (Some(t), _) => t,
+            (None, Some(_)) => self.period.min(2000),
+            (None, None) => 500,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn timeout(args: &[&str]) -> u64 {
+        let mut argv = vec!["fping-rs"];
+        argv.extend_from_slice(args);
+        Cli::try_parse_from(argv).unwrap().timeout_ms()
+    }
+
+    #[test]
+    fn count_mode_timeout_follows_period() {
+        assert_eq!(timeout(&["127.0.0.1"]), 500);
+        assert_eq!(timeout(&["-p", "100", "127.0.0.1"]), 500);
+        assert_eq!(timeout(&["-c", "3", "127.0.0.1"]), 1000);
+        assert_eq!(timeout(&["-c", "3", "-p", "300", "127.0.0.1"]), 300);
+        assert_eq!(timeout(&["-c", "3", "-p", "5000", "127.0.0.1"]), 2000);
+        assert_eq!(timeout(&["-c", "3", "-t", "700", "127.0.0.1"]), 700);
+        assert_eq!(timeout(&["-t", "50", "127.0.0.1"]), 50);
+    }
 }
