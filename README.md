@@ -188,7 +188,7 @@ Exit codes:
 
 ## Compared with fping
 
-`scripts/compare.sh` (or `make compare`) runs fping 5.1 and fping-rs with the same arguments and compares stdout, stderr and exit codes, with timings masked. It runs both inside a throwaway network namespace, so only loopback and TEST-NET-1 (routed to a dummy interface) are used. Last run: 14 cases the same, 2 known differences.
+`scripts/compare.sh` (or `make compare`) runs fping 5.1 and fping-rs with the same arguments and compares stdout, stderr and exit codes, with timings masked. It runs both inside a throwaway network namespace, so only loopback and TEST-NET-1 (routed to a dummy interface) are used. Last run: 16 cases the same, 2 known differences.
 
 ```
 127.0.0.1 ::1 localhost                          exit 0/0  same
@@ -202,6 +202,8 @@ Exit codes:
 -t 50 -r 1 127.0.0.1 192.0.2.1                   exit 1/1  same
 -c 3 -p 100 127.0.0.1 ::1                        exit 0/0  same
 -q -c 2 -p 100 -t 100 127.0.0.1 192.0.2.1        exit 1/1  same
+-q -t 50 -r 0 127.0.0.1 192.0.2.1 nohost.invalid exit 2/2  same
+-a -c 2 -p 100 -t 100 127.0.0.1 192.0.2.1        exit 1/1  same
 -4 ::1                                           exit 2/2  same
 -6 127.0.0.1                                     exit 2/2  same
 -s -r 0 -t 50 127.0.0.1 192.0.2.1                exit 1/1  differs (known)
