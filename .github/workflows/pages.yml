@@ -1,9 +1,8 @@
-# Builds the docs site. Skipped while the repository is private.
+# Manual rebuild of the docs site. Tagged releases deploy it from release.yml.
+# Skipped while the repository is private.
 name: pages
 
 on:
-  push:
-    tags: ["v*.*.*"]
   workflow_dispatch:
 
 permissions:
@@ -26,6 +25,17 @@ jobs:
           curl -sSfL https://github.com/rust-lang/mdBook/releases/download/v0.4.40/mdbook-v0.4.40-x86_64-unknown-linux-gnu.tar.gz | tar xz -C /usr/local/bin
       - uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
       - run: mdbook build docs
+      - name: Install Rust
+        run: rustup toolchain install stable --profile minimal -c llvm-tools-preview && rustup default stable
+      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+        with:
+          tool: cargo-llvm-cov
+      - name: Coverage badge
+        run: |
+          sudo sysctl -w net.ipv4.ping_group_range="0 2147483647"
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          cargo llvm-cov --locked --json --summary-only --output-path cov.json
+          scripts/coverage-badge.sh cov.json > target/book/coverage.json
       - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:
           path: target/book

@@ -11,6 +11,7 @@ make test      # unit, integration and e2e tests
 make e2e       # e2e tests only
 make compare   # side by side with fping, if it's installed
 make lint      # cargo fmt --check and clippy
+make coverage  # line coverage, needs cargo-llvm-cov
 ```
 
 Some tests run inside a throwaway network namespace (`unshare -rn`). They are
