@@ -1,0 +1,119 @@
+# Usage
+
+Check if hosts are alive. Names, addresses, CIDR blocks and ranges can be mixed.
+
+```
+$ fping-rs 127.0.0.1 ::1 localhost
+127.0.0.1 is alive
+::1 is alive
+localhost is alive
+
+$ fping-rs -e -g 127.0.0.0/30
+127.0.0.1 is alive (0.008 ms)
+127.0.0.2 is alive (0.010 ms)
+```
+
+Ranges can be written as `127.0.0.1-127.0.0.9`, `127.0.0.1-9`, or with `-g 127.0.0.1 127.0.0.9`. Use `-f FILE` (or `-f -`) to read targets one per line. With no targets and stdin not a terminal, targets are read from stdin.
+
+Unreachable hosts are printed after the retries run out. This one was run in a network namespace where 192.0.2.0/24 goes nowhere:
+
+```
+$ fping-rs -t 100 -r 1 127.0.0.1 192.0.2.1
+127.0.0.1 is alive
+192.0.2.1 is unreachable
+$ echo $?
+1
+```
+
+`-a` and `-u` print only the alive or unreachable names, one per line.
+
+```
+$ fping-rs -u -t 100 -r 1 127.0.0.1 192.0.2.1 192.0.2.2
+192.0.2.1
+192.0.2.2
+```
+
+Count mode sends `-c` pings to each target, `-p` ms apart, and prints the per-target summary to stderr.
+
+```
+$ fping-rs -c 3 127.0.0.1 ::1
+127.0.0.1 : [0], 64 bytes, 0.008 ms (0.008 avg, 0% loss)
+::1       : [0], 64 bytes, 0.009 ms (0.009 avg, 0% loss)
+127.0.0.1 : [1], 64 bytes, 0.009 ms (0.009 avg, 0% loss)
+::1       : [1], 64 bytes, 0.008 ms (0.009 avg, 0% loss)
+127.0.0.1 : [2], 64 bytes, 0.010 ms (0.009 avg, 0% loss)
+::1       : [2], 64 bytes, 0.008 ms (0.008 avg, 0% loss)
+
+127.0.0.1 : xmt/rcv/%loss = 3/3/0%, min/avg/max = 0.008/0.009/0.010
+::1       : xmt/rcv/%loss = 3/3/0%, min/avg/max = 0.008/0.008/0.009
+```
+
+`-s` prints totals to stderr when done.
+
+![fping-rs -s -e](images/summary.png)
+
+`--json` prints one JSON document to stdout when done. The `format` field changes only if the layout changes in a way that breaks readers.
+
+```
+$ fping-rs --json -c 2 -p 100 127.0.0.1
+{
+  "format": 1,
+  "mode": "icmp",
+  "summary": {
+    "alive": 1,
+    "elapsed_ms": 101.34,
+    "received": 2,
+    "rtt_ms": {
+      "avg": 0.009,
+      "max": 0.01,
+      "min": 0.009
+    },
+    "sent": 2,
+    "targets": 1,
+    "timeouts": 0,
+    "unknown": 0,
+    "unreachable": 0
+  },
+  "targets": [
+    {
+      "address": "127.0.0.1",
+      "loss_pct": 0,
+      "received": 2,
+      "rtt_ms": {
+        "avg": 0.009,
+        "max": 0.01,
+        "min": 0.009
+      },
+      "sent": 2,
+      "status": "alive",
+      "target": "127.0.0.1"
+    }
+  ]
+}
+```
+
+ARP mode sends ARP requests on the interface whose subnet holds the target, or the one given with `-I`. I've only tested it inside network namespaces with a veth pair (no root needed for that), not on a real LAN:
+
+```
+$ fping-rs --arp -e 10.9.0.2 10.9.0.77
+fping-rs: ARP on v0 (10.9.0.1)
+10.9.0.2 is alive [a2:a2:e3:8e:f7:d8] (0.018 ms)
+10.9.0.77 is unreachable
+```
+
+Without CAP_NET_RAW it stops with an error:
+
+```
+$ fping-rs --arp 127.0.0.1
+fping-rs: ARP mode needs a packet socket, which needs CAP_NET_RAW (Operation not permitted (os error 1)). Run as root or: sudo setcap cap_net_raw+ep /usr/bin/fping-rs
+```
+
+Run `fping-rs --help` or `man fping-rs` for all options. Errors go to stderr, results to stdout. There's no color output, so `NO_COLOR` has nothing to turn off apart from the help text.
+
+Exit codes:
+
+* 0 all targets alive
+* 1 some targets unreachable
+* 2 a name or address could not be resolved
+* 3 invalid arguments
+* 4 system error (sockets, files)
