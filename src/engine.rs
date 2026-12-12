@@ -23,10 +23,14 @@ pub trait Transport {
 }
 
 pub fn poll(fds: &mut [libc::pollfd], timeout: Duration) -> io::Result<()> {
-    // Round up so we don't spin on sub-millisecond waits.
-    let ms = timeout.as_micros().div_ceil(1000).min(i32::MAX as u128) as libc::c_int;
     // SAFETY: fds is a valid slice of pollfd for the duration of the call.
-    let rc = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, ms) };
+    let rc = unsafe {
+        libc::poll(
+            fds.as_mut_ptr(),
+            fds.len() as libc::nfds_t,
+            poll_ms(timeout),
+        )
+    };
     if rc < 0 {
         let e = io::Error::last_os_error();
         if e.kind() != io::ErrorKind::Interrupted {
@@ -34,6 +38,12 @@ pub fn poll(fds: &mut [libc::pollfd], timeout: Duration) -> io::Result<()> {
         }
     }
     Ok(())
+}
+
+/// poll(2) timeout in ms, rounded up so we don't spin on sub-millisecond
+/// waits, and capped instead of wrapping for very long ones.
+fn poll_ms(timeout: Duration) -> libc::c_int {
+    timeout.as_micros().div_ceil(1000).min(i32::MAX as u128) as libc::c_int
 }
 
 #[derive(Debug, Clone)]
@@ -96,6 +106,14 @@ impl Host {
         self.received > 0
     }
 
+    /// Counts a reply with this round trip time.
+    pub fn record(&mut self, rtt: Duration) {
+        self.received += 1;
+        self.sum += rtt;
+        self.min = Some(self.min.map_or(rtt, |m| m.min(rtt)));
+        self.max = Some(self.max.map_or(rtt, |m| m.max(rtt)));
+    }
+
     pub fn avg(&self) -> Option<Duration> {
         (self.received > 0).then(|| self.sum / self.received)
     }
@@ -154,6 +172,14 @@ pub struct Totals {
 }
 
 impl Totals {
+    /// Counts a reply with this round trip time.
+    pub fn record(&mut self, rtt: Duration) {
+        self.received += 1;
+        self.sum += rtt;
+        self.min = Some(self.min.map_or(rtt, |m| m.min(rtt)));
+        self.max = Some(self.max.map_or(rtt, |m| m.max(rtt)));
+    }
+
     pub fn avg(&self) -> Option<Duration> {
         (self.received > 0)
             .then(|| Duration::from_nanos((self.sum.as_nanos() / self.received as u128) as u64))
@@ -364,17 +390,11 @@ pub fn run<T: Transport>(
             let rtt = reply.at.saturating_duration_since(p.sent);
             let h = &mut hosts[p.host];
             h.pending.retain(|&s| s != seq);
-            h.received += 1;
-            h.sum += rtt;
-            h.min = Some(h.min.map_or(rtt, |m| m.min(rtt)));
-            h.max = Some(h.max.map_or(rtt, |m| m.max(rtt)));
+            h.record(rtt);
             if reply.mac.is_some() {
                 h.mac = reply.mac;
             }
-            totals.received += 1;
-            totals.sum += rtt;
-            totals.min = Some(totals.min.map_or(rtt, |m| m.min(rtt)));
-            totals.max = Some(totals.max.map_or(rtt, |m| m.max(rtt)));
+            totals.record(rtt);
             match cfg.count {
                 Some(count) => {
                     on_event(
@@ -811,5 +831,114 @@ mod tests {
         let (totals, events) = collect(&mut fake, &mut [], &cfg(None));
         assert!(events.is_empty());
         assert_eq!(totals.sent, 0);
+    }
+
+    mod props {
+        use super::*;
+        use proptest::prelude::*;
+
+        fn quick(count: Option<u32>, retries: u32) -> Config {
+            Config {
+                count,
+                period: Duration::from_millis(2),
+                timeout: Duration::from_millis(3),
+                retries,
+                backoff: 1.0,
+                interval: Duration::ZERO,
+            }
+        }
+
+        proptest! {
+            #![proptest_config(ProptestConfig::with_cases(24))]
+
+            /// Every host ends up alive or unreachable exactly once; live ones
+            /// are pinged once and dead ones once per try.
+            #[test]
+            fn alive_mode_counts(alive in prop::collection::vec(any::<bool>(), 1..6), retries in 0u32..3) {
+                let addrs: Vec<String> = (0..alive.len()).map(|i| format!("10.0.0.{}", i + 1)).collect();
+                let live: Vec<&str> = addrs.iter().zip(&alive).filter(|(_, a)| **a).map(|(s, _)| s.as_str()).collect();
+                let mut fake = Fake::new(&live);
+                let mut hs = hosts(&addrs.iter().map(String::as_str).collect::<Vec<_>>());
+                let (totals, events) = collect(&mut fake, &mut hs, &quick(None, retries));
+                let n_alive = alive.iter().filter(|a| **a).count();
+                prop_assert_eq!(names(&events, "alive").len(), n_alive);
+                prop_assert_eq!(names(&events, "unreachable").len(), alive.len() - n_alive);
+                for (h, a) in hs.iter().zip(&alive) {
+                    prop_assert_eq!(h.alive(), *a);
+                    prop_assert_eq!(h.sent, if *a { 1 } else { retries + 1 });
+                }
+                prop_assert_eq!(totals.sent, hs.iter().map(|h| h.sent as u64).sum::<u64>());
+                prop_assert_eq!(totals.received, n_alive as u64);
+                prop_assert_eq!(totals.timeouts, totals.sent - totals.received);
+            }
+
+            /// Each ping gets one reply line or one timeout line, and the
+            /// numbers add up per host and in the totals.
+            #[test]
+            fn count_mode_counts(alive in prop::collection::vec(any::<bool>(), 1..5), count in 1u32..4) {
+                let addrs: Vec<String> = (0..alive.len()).map(|i| format!("10.0.1.{}", i + 1)).collect();
+                let live: Vec<&str> = addrs.iter().zip(&alive).filter(|(_, a)| **a).map(|(s, _)| s.as_str()).collect();
+                let mut fake = Fake::new(&live);
+                let mut hs = hosts(&addrs.iter().map(String::as_str).collect::<Vec<_>>());
+                let (totals, events) = collect(&mut fake, &mut hs, &quick(Some(count), 0));
+                let n_alive = alive.iter().filter(|a| **a).count() as u32;
+                prop_assert_eq!(names(&events, "reply").len() as u32, n_alive * count);
+                prop_assert_eq!(names(&events, "timeout").len() as u32, (alive.len() as u32 - n_alive) * count);
+                for (h, a) in hs.iter().zip(&alive) {
+                    prop_assert_eq!(h.sent, count);
+                    prop_assert_eq!(h.received + h.lost, count);
+                    prop_assert_eq!(h.loss_pct(), if *a { 0 } else { 100 });
+                }
+                prop_assert_eq!(totals.sent, (alive.len() as u32 * count) as u64);
+                prop_assert_eq!(totals.received + totals.timeouts, totals.sent);
+            }
+
+            /// Huge -t, -p, -i and -B values don't overflow the deadline and
+            /// wake-up math: a host that answers at once still finishes.
+            #[test]
+            fn huge_timing_values(
+                timeout in 1u64..=u64::MAX,
+                period in 1u64..=u64::MAX,
+                interval in 0u64..=u64::MAX,
+                backoff in 1.0f64..=5.0,
+                retries in any::<u32>(),
+                count in prop::option::of(Just(1u32)),
+            ) {
+                let mut fake = Fake::new(&["10.0.2.1"]);
+                let mut hs = hosts(&["10.0.2.1"]);
+                let c = Config {
+                    count,
+                    period: Duration::from_millis(period),
+                    timeout: Duration::from_millis(timeout),
+                    retries,
+                    backoff,
+                    interval: Duration::from_millis(interval),
+                };
+                let (totals, _) = collect(&mut fake, &mut hs, &c);
+                prop_assert_eq!((totals.sent, totals.received), (1, 1));
+            }
+
+            #[test]
+            fn poll_timeout_rounds_up_and_caps(us in any::<u64>(), nanos in 0u32..1000) {
+                let d = Duration::from_micros(us) + Duration::from_nanos(nanos as u64);
+                let ms = poll_ms(d);
+                prop_assert!(ms >= 0);
+                let exact = d.as_micros().div_ceil(1000);
+                if exact <= i32::MAX as u128 {
+                    prop_assert_eq!(ms as u128, exact);
+                } else {
+                    prop_assert_eq!(ms, i32::MAX);
+                }
+            }
+        }
+
+        #[test]
+        fn poll_timeout_edges() {
+            assert_eq!(poll_ms(Duration::ZERO), 0);
+            assert_eq!(poll_ms(Duration::from_micros(1)), 1);
+            assert_eq!(poll_ms(Duration::from_micros(1000)), 1);
+            assert_eq!(poll_ms(Duration::from_micros(1001)), 2);
+            assert_eq!(poll_ms(Duration::MAX), i32::MAX);
+        }
     }
 }
