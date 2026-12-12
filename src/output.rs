@@ -97,7 +97,7 @@ pub struct Counts {
 }
 
 pub fn stats(c: &Counts, t: &Totals, probe: &str) -> String {
-    let avg = (t.received > 0).then(|| t.sum / t.received as u32);
+    let avg = t.avg();
     let mut lines = vec![
         format!("{:>8} targets", c.targets),
         format!("{:>8} alive", c.alive),
@@ -147,7 +147,7 @@ pub fn unknown_json(name: &str, error: &str) -> Value {
 }
 
 pub fn summary_json(c: &Counts, t: &Totals) -> Value {
-    let avg = (t.received > 0).then(|| t.sum / t.received as u32);
+    let avg = t.avg();
     json!({
         "targets": c.targets,
         "alive": c.alive,
@@ -299,6 +299,26 @@ mod tests {
         assert_eq!(v["elapsed_ms"], 1234.567);
         let v = summary_json(&c, &Totals::default());
         assert!(v["rtt_ms"]["avg"].is_null());
+    }
+
+    /// The totals count replies in a u64, so the average must not wrap at
+    /// 2^32 replies.
+    #[test]
+    fn average_over_many_replies() {
+        let c = Counts::default();
+        let t = Totals {
+            received: 1 << 32,
+            sum: Duration::from_micros(1 << 32) * 3,
+            ..Default::default()
+        };
+        assert_eq!(summary_json(&c, &t)["rtt_ms"]["avg"], 0.003);
+        assert!(stats(&c, &t, "ICMP Echo").contains("\n 0.003 ms (avg round trip time)\n"));
+        let t = Totals {
+            received: (1 << 32) + 2,
+            sum: Duration::from_millis((1 << 32) + 2),
+            ..t
+        };
+        assert_eq!(summary_json(&c, &t)["rtt_ms"]["avg"], 1.0);
     }
 
     #[test]

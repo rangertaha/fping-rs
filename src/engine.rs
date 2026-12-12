@@ -104,17 +104,18 @@ impl Host {
         if self.sent == 0 {
             return 0;
         }
-        (self.sent - self.received.min(self.sent)) * 100 / self.sent
+        let lost = (self.sent - self.received.min(self.sent)) as u64;
+        (lost * 100 / self.sent as u64) as u32
     }
 
     /// Loss so far for the per-ping lines: answered and timed out pings
     /// only, so one still in flight doesn't count as lost.
     pub fn running_loss_pct(&self) -> u32 {
-        let done = self.received + self.lost;
+        let done = self.received as u64 + self.lost as u64;
         if done == 0 {
             return 0;
         }
-        self.lost * 100 / done
+        (self.lost as u64 * 100 / done) as u32
     }
 }
 
@@ -150,6 +151,13 @@ pub struct Totals {
     pub max: Option<Duration>,
     pub sum: Duration,
     pub elapsed: Duration,
+}
+
+impl Totals {
+    pub fn avg(&self) -> Option<Duration> {
+        (self.received > 0)
+            .then(|| Duration::from_nanos((self.sum.as_nanos() / self.received as u128) as u64))
+    }
 }
 
 struct Probe {
@@ -721,6 +729,22 @@ mod tests {
         h.sent = 3;
         h.lost = 2;
         assert_eq!(h.running_loss_pct(), 66);
+    }
+
+    /// Long count mode runs send more pings than fit in a u32 times 100.
+    #[test]
+    fn loss_does_not_overflow_on_long_runs() {
+        let mut h = Host::new("a".into(), "10.0.0.1".parse().unwrap(), 0);
+        h.sent = 50_000_000;
+        h.received = 10_000_000;
+        h.lost = 40_000_000;
+        assert_eq!(h.loss_pct(), 80);
+        assert_eq!(h.running_loss_pct(), 80);
+        h.sent = u32::MAX;
+        h.received = 0;
+        h.lost = u32::MAX;
+        assert_eq!(h.loss_pct(), 100);
+        assert_eq!(h.running_loss_pct(), 100);
     }
 
     #[test]
