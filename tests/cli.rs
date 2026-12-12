@@ -314,3 +314,15 @@ fn netns_arp() {
     assert_eq!(v["targets"][0]["mac"].as_str().unwrap().len(), 17);
     assert_eq!(v["targets"][1]["status"], "unreachable");
 }
+
+/// A closed stdout (like `| head -1`) ends the run quietly instead of panicking.
+#[test]
+#[ignore = "needs unprivileged user namespaces; run with --ignored"]
+fn netns_broken_pipe() {
+    if !netns_ok() {
+        return;
+    }
+    let o = in_netns(r#"ip link set lo up; "$1" -g 127.0.0.0/28 | head -1"#);
+    assert_eq!(stdout(&o), "127.0.0.1 is alive\n", "{}", stderr(&o));
+    assert!(!stderr(&o).contains("panicked"), "{}", stderr(&o));
+}
