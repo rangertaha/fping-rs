@@ -246,7 +246,8 @@ fn run(cli: Cli) -> Result<u8> {
             "summary": output::summary_json(&counts, &totals),
         });
         out!("{}", serde_json::to_string_pretty(&doc)?);
-    } else {
+    } else if !hosts.is_empty() {
+        // Like fping, no summary at all when no target resolved.
         if cli.count.is_some() {
             // Like fping, -a and -u don't filter the per-target summary.
             let width = name_width(&hosts);

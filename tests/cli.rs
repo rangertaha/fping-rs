@@ -284,6 +284,23 @@ fn wrong_family_literals_exit_2() {
     assert_eq!(stderr(&o), "");
 }
 
+/// Like fping, nothing is pinged when no target resolves, so count mode and
+/// -s print no summary, not even the blank line before it.
+#[test]
+fn no_summary_without_targets() {
+    let error = "127.0.0.1: Address family for hostname not supported\n";
+    for (args, err) in [
+        (&["-c", "1"][..], error),
+        (&["-s"], error),
+        (&["-s", "-c", "2", "-q"], ""),
+    ] {
+        let o = run(&[args, &["-6", "127.0.0.1"]].concat());
+        assert_eq!(o.status.code(), Some(2), "{args:?}");
+        assert_eq!(stdout(&o), "", "{args:?}");
+        assert_eq!(stderr(&o), err, "{args:?}");
+    }
+}
+
 #[test]
 fn bad_target_specs_exit_3() {
     for (arg, msg) in [
