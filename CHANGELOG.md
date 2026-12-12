@@ -23,6 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - fping style exit codes
 - Man page and bash, zsh and fish completions
 - Debian and RPM packages that set CAP_NET_RAW on install
+- Capabilities are dropped as soon as the sockets are open
 
 [Unreleased]: https://github.com/rangertaha/fping-rs/compare/v0.1.0...HEAD
 [0.1.0]: https://github.com/rangertaha/fping-rs/releases/tag/v0.1.0

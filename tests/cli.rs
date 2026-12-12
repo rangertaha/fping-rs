@@ -623,3 +623,25 @@ fn netns_write_errors() {
     assert_eq!(o.status.code(), Some(1));
     assert_eq!(stdout(&o), "10.255.0.1 is unreachable\n");
 }
+
+/// CAP_NET_RAW is only needed to open the sockets. Root in the namespace
+/// starts with every capability; none are left once probing has started.
+#[test]
+#[ignore = "needs unprivileged user namespaces; run with --ignored"]
+fn netns_capabilities_dropped_after_open() {
+    if !netns_ok() {
+        return;
+    }
+    for args in ["--raw -c 3 -p 200", "-c 3 -p 200"] {
+        let o = in_netns(&format!(
+            r#"ip link set lo up; "$1" -q {args} 127.0.0.1 & p=$!; sleep 0.3
+               grep -E '^Cap(Eff|Prm)' /proc/$p/status; wait $p"#
+        ));
+        assert_eq!(o.status.code(), Some(0), "{args}: {}", stderr(&o));
+        assert_eq!(
+            stdout(&o),
+            "CapPrm:\t0000000000000000\nCapEff:\t0000000000000000\n",
+            "{args}"
+        );
+    }
+}

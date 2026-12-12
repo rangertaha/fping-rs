@@ -192,6 +192,7 @@ fn run(cli: Cli) -> Result<u8> {
             unreachable!("ARP mode resolves IPv4 only")
         };
         let mut t = arp::ArpTransport::open(cli.interface.as_deref(), first)?;
+        drop_privileges()?;
         if cli.interface.is_none() {
             let addrs: Vec<_> = hosts
                 .iter()
@@ -214,6 +215,7 @@ fn run(cli: Cli) -> Result<u8> {
         let need_v4 = hosts.iter().any(|h| h.addr.is_ipv4());
         let need_v6 = hosts.iter().any(|h| h.addr.is_ipv6());
         let mut t = icmp::IcmpTransport::open(need_v4, need_v6, cli.raw, cli.size as usize)?;
+        drop_privileges()?;
         for note in &t.notes {
             errln!("fping-rs: {note}");
         }
@@ -268,6 +270,48 @@ fn run(cli: Cli) -> Result<u8> {
     } else {
         0
     })
+}
+
+/// Gives up every capability, and the root identity of a setuid install,
+/// once the sockets are open: using them needs no privilege.
+fn drop_privileges() -> Result<()> {
+    #[repr(C)]
+    struct CapHeader {
+        version: u32,
+        pid: libc::c_int,
+    }
+    #[repr(C)]
+    #[derive(Clone, Copy, Default)]
+    struct CapData {
+        effective: u32,
+        permitted: u32,
+        inheritable: u32,
+    }
+    const CAP_VERSION_3: u32 = 0x2008_0522;
+
+    let fail = |what: &str| anyhow::anyhow!("dropping {what}: {}", io::Error::last_os_error());
+    // SAFETY: plain id syscalls with no pointers.
+    unsafe {
+        let gid = libc::getgid();
+        if libc::getegid() != gid && libc::setresgid(gid, gid, gid) != 0 {
+            return Err(fail("group privileges"));
+        }
+        let uid = libc::getuid();
+        if libc::geteuid() != uid && libc::setresuid(uid, uid, uid) != 0 {
+            return Err(fail("user privileges"));
+        }
+    }
+    let mut header = CapHeader {
+        version: CAP_VERSION_3,
+        pid: 0,
+    };
+    let data = [CapData::default(); 2];
+    // SAFETY: header and data are valid capset(2) arguments for version 3.
+    let rc = unsafe { libc::syscall(libc::SYS_capset, &mut header, data.as_ptr()) };
+    if rc != 0 {
+        return Err(fail("capabilities"));
+    }
+    Ok(())
 }
 
 // "Network is unreachable (os error 101)" -> "Network is unreachable"
