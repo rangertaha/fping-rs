@@ -21,7 +21,7 @@ socket2 = { version = "0.6", features = ["all"] }
 
 [dev-dependencies]
 clap_complete = "4"
-clap_mangen = "0.2"
+clap_mangen = "0.3"
 
 [profile.release]
 lto = true
