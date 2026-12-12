@@ -380,3 +380,23 @@ fn netns_count_mode_with_filters() {
         );
     }
 }
+
+/// Write errors on stdout or stderr end the run with an error, not a panic.
+#[test]
+#[ignore = "needs unprivileged user namespaces; run with --ignored"]
+fn netns_write_errors() {
+    if !netns_ok() {
+        return;
+    }
+    let o = in_netns(r#"ip link set lo up; "$1" 127.0.0.1 >/dev/full"#);
+    assert_eq!(o.status.code(), Some(4), "{}", stderr(&o));
+    assert!(
+        stderr(&o).contains("fping-rs: writing output: "),
+        "{}",
+        stderr(&o)
+    );
+    assert!(!stderr(&o).contains("panicked"), "{}", stderr(&o));
+    let o = in_netns(r#"ip link set lo up; "$1" -r 0 -t 50 10.255.0.1 2>/dev/full"#);
+    assert_eq!(o.status.code(), Some(1));
+    assert_eq!(stdout(&o), "10.255.0.1 is unreachable\n");
+}

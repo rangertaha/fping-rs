@@ -6,7 +6,7 @@ mod output;
 mod targets;
 
 use std::fmt;
-use std::io::{self, IsTerminal};
+use std::io::{self, IsTerminal, Write};
 use std::net::IpAddr;
 use std::process::ExitCode;
 use std::time::Duration;
@@ -18,6 +18,31 @@ use cli::Cli;
 use engine::{Config, Event, Host, Transport};
 use output::Counts;
 use targets::{Family, Target};
+
+/// Like println!, but a write error ends the run with exit code 4 instead of
+/// a panic. A closed pipe never gets here: SIGPIPE ends the process first.
+macro_rules! out {
+    ($($arg:tt)*) => {
+        $crate::write_line(&mut std::io::stdout().lock(), format_args!($($arg)*), true)
+    };
+}
+
+/// Like eprintln!, but write errors are ignored: there's nowhere to report them.
+macro_rules! errln {
+    ($($arg:tt)*) => {
+        $crate::write_line(&mut std::io::stderr().lock(), format_args!($($arg)*), false)
+    };
+}
+
+fn write_line(w: &mut impl Write, args: fmt::Arguments, fatal: bool) {
+    let res = w.write_fmt(args).and_then(|_| w.write_all(b"\n"));
+    if let Err(e) = res
+        && fatal
+    {
+        let _ = writeln!(io::stderr(), "fping-rs: writing output: {e}");
+        std::process::exit(4);
+    }
+}
 
 /// Bad arguments or target specs. Maps to exit code 3.
 #[derive(Debug)]
@@ -50,7 +75,7 @@ fn main() -> ExitCode {
     match run(cli) {
         Ok(code) => ExitCode::from(code),
         Err(e) => {
-            eprintln!("fping-rs: {e:#}");
+            errln!("fping-rs: {e:#}");
             if e.downcast_ref::<UsageError>().is_some() {
                 ExitCode::from(3)
             } else {
@@ -140,7 +165,7 @@ fn run(cli: Cli) -> Result<u8> {
             }
             Err(e) => {
                 if !cli.json && !cli.quiet {
-                    eprintln!("{}: {e}", t.name);
+                    errln!("{}: {e}", t.name);
                 }
                 unknown.push((t.name, e));
             }
@@ -164,7 +189,7 @@ fn run(cli: Cli) -> Result<u8> {
         };
         let mut t = arp::ArpTransport::open(cli.interface.as_deref(), first)?;
         if !cli.json {
-            eprintln!(
+            errln!(
                 "fping-rs: ARP on {} ({})",
                 t.iface.name,
                 t.iface.addr.map(|a| a.0.to_string()).unwrap_or_default()
@@ -176,7 +201,7 @@ fn run(cli: Cli) -> Result<u8> {
         let need_v6 = hosts.iter().any(|h| h.addr.is_ipv6());
         let mut t = icmp::IcmpTransport::open(need_v4, need_v6, cli.raw, cli.size as usize)?;
         for note in &t.notes {
-            eprintln!("fping-rs: {note}");
+            errln!("fping-rs: {note}");
         }
         probe(&cli, &mut t, &mut hosts, &cfg)?
     };
@@ -204,21 +229,21 @@ fn run(cli: Cli) -> Result<u8> {
             "targets": list,
             "summary": output::summary_json(&counts, &totals),
         });
-        println!("{}", serde_json::to_string_pretty(&doc)?);
+        out!("{}", serde_json::to_string_pretty(&doc)?);
     } else {
         if cli.count.is_some() {
             // Like fping, -a and -u don't filter the per-target summary.
             let width = name_width(&hosts);
             if per_ping_lines(&cli) {
-                eprintln!();
+                errln!("");
             }
             for h in &hosts {
-                eprintln!("{}", output::host_summary(&h.name, width, h));
+                errln!("{}", output::host_summary(&h.name, width, h));
             }
         }
         if cli.stats {
             let probe = if cli.arp { "ARP" } else { "ICMP Echo" };
-            eprintln!("\n{}", output::stats(&counts, &totals, probe));
+            errln!("\n{}", output::stats(&counts, &totals, probe));
         }
     }
 
@@ -265,20 +290,20 @@ fn probe<T: Transport>(
             Event::Alive { rtt } if !cli.unreachable && (cli.alive || !cli.quiet) => {
                 let rtt = cli.elapsed.then_some(rtt);
                 let bare = cli.alive;
-                println!("{}", output::alive_line(&h.name, bare, h.mac.as_ref(), rtt));
+                out!("{}", output::alive_line(&h.name, bare, h.mac.as_ref(), rtt));
             }
-            Event::Unreachable if cli.unreachable => println!("{}", h.name),
+            Event::Unreachable if cli.unreachable => out!("{}", h.name),
             Event::Unreachable if !cli.alive && !cli.quiet => {
-                println!("{}", output::unreachable_line(&h.name));
+                out!("{}", output::unreachable_line(&h.name));
             }
             Event::Reply { ping, bytes, rtt } if per_ping_lines(cli) => {
-                println!(
+                out!(
                     "{}",
                     output::reply_line(&h.name, width, ping, bytes, rtt, h)
                 );
             }
             Event::SendError { error } if !cli.quiet => {
-                eprintln!(
+                errln!(
                     "{}: error while sending ping: {}",
                     h.name,
                     strip_os_error(&error)
