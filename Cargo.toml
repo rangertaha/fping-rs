@@ -10,7 +10,7 @@ homepage = "https://github.com/rangertaha/fping-rs"
 readme = "README.md"
 keywords = ["ping", "fping", "icmp", "arp", "network"]
 categories = ["command-line-utilities", "network-programming"]
-exclude = ["/docs", "/.github", "/scripts"]
+exclude = ["/docs", "/.github", "/scripts", "/packaging", "/Makefile", "/deny.toml", "/.editorconfig"]
 
 [dependencies]
 anyhow = "1"
