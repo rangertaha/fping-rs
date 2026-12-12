@@ -62,7 +62,7 @@ pub fn reply_line(
         "{name:<width$} : [{ping}], {bytes} bytes, {} ms ({} avg, {}% loss){mac}",
         ms(rtt),
         ms(avg),
-        h.loss_pct()
+        h.running_loss_pct()
     )
 }
 
@@ -160,6 +160,7 @@ mod tests {
         h.min = Some(Duration::from_micros(20));
         h.max = Some(Duration::from_micros(60));
         h.sum = Duration::from_micros(120);
+        h.lost = 1;
         h
     }
 
@@ -203,6 +204,19 @@ mod tests {
         );
         let dead = Host::new("x".into(), "127.0.0.2".parse().unwrap(), 0);
         assert_eq!(host_summary("x", 1, &dead), "x : xmt/rcv/%loss = 0/0/0%");
+    }
+
+    /// With -t longer than -p a later ping can be in flight when a reply
+    /// arrives. fping doesn't count it as lost, and neither do we.
+    #[test]
+    fn reply_line_ignores_pings_in_flight() {
+        let mut h = host();
+        h.sent = 5;
+        h.lost = 0;
+        assert_eq!(
+            reply_line("a", 1, 2, 64, Duration::from_micros(30), &h),
+            "a : [2], 64 bytes, 0.030 ms (0.040 avg, 0% loss)"
+        );
     }
 
     #[test]

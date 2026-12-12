@@ -57,6 +57,8 @@ pub struct Host {
     pub min: Option<Duration>,
     pub max: Option<Duration>,
     pub sum: Duration,
+    /// Pings that timed out.
+    pub lost: u32,
     pub mac: Option<[u8; 6]>,
     pub error: Option<String>,
     done: bool,
@@ -78,6 +80,7 @@ impl Host {
             min: None,
             max: None,
             sum: Duration::ZERO,
+            lost: 0,
             mac: None,
             error: None,
             done: false,
@@ -102,6 +105,16 @@ impl Host {
             return 0;
         }
         (self.sent - self.received.min(self.sent)) * 100 / self.sent
+    }
+
+    /// Loss so far for the per-ping lines: answered and timed out pings
+    /// only, so one still in flight doesn't count as lost.
+    pub fn running_loss_pct(&self) -> u32 {
+        let done = self.received + self.lost;
+        if done == 0 {
+            return 0;
+        }
+        self.lost * 100 / done
     }
 }
 
@@ -186,6 +199,7 @@ pub fn run<T: Transport>(
             totals.timeouts += 1;
             match cfg.count {
                 Some(count) => {
+                    h.lost += 1;
                     on_event(h, Event::Timeout);
                     if h.next_ping >= count && h.pending.is_empty() {
                         h.done = true;
@@ -632,6 +646,21 @@ mod tests {
         assert_eq!(sent, 70_000);
         assert_eq!(unreachable, 70_000);
         assert_eq!(reused_early, 0);
+    }
+
+    /// Running loss counts answered and timed out pings only, like fping, so a
+    /// ping still in flight is not reported as lost.
+    #[test]
+    fn running_loss_ignores_pings_in_flight() {
+        let mut h = Host::new("a".into(), "10.0.0.1".parse().unwrap(), 0);
+        h.sent = 2;
+        h.received = 1;
+        assert_eq!(h.running_loss_pct(), 0);
+        h.lost = 1;
+        assert_eq!(h.running_loss_pct(), 50);
+        h.sent = 3;
+        h.lost = 2;
+        assert_eq!(h.running_loss_pct(), 66);
     }
 
     #[test]
