@@ -335,6 +335,65 @@ fn missing_file_exit_4() {
     assert_eq!(o.status.code(), Some(4));
 }
 
+/// A target file that opens but can't be read is a system error, and says
+/// which file.
+#[test]
+fn unreadable_file_exit_4() {
+    let o = run(&["-f", "/"]);
+    assert_eq!(o.status.code(), Some(4));
+    assert!(
+        stderr(&o).starts_with("fping-rs: reading /: "),
+        "{}",
+        stderr(&o)
+    );
+}
+
+/// Backoff values that aren't numbers in range, including NaN and infinity,
+/// are refused before anything is sent.
+#[test]
+fn backoff_out_of_range_exit_3() {
+    for b in ["NaN", "inf", "0", "5.01", "0.99"] {
+        let o = run(&["-B", b, "127.0.0.1"]);
+        assert_eq!(o.status.code(), Some(3), "-B {b}");
+        assert_eq!(
+            stderr(&o),
+            "fping-rs: backoff must be between 1.0 and 5.0\n",
+            "-B {b}"
+        );
+    }
+}
+
+/// Numbers out of range for an option are usage errors.
+#[test]
+fn option_ranges_exit_3() {
+    for args in [
+        &["-b", "65001"][..],
+        &["-p", "0"],
+        &["-t", "0"],
+        &["-r", "-1"],
+        &["-c", "4294967296"],
+        &["-i", "x"],
+        &["-I", "lo"],
+        &["--arp", "--raw"],
+        &["-4", "-6"],
+    ] {
+        let o = run(&[args, &["127.0.0.1"]].concat());
+        assert_eq!(o.status.code(), Some(3), "{args:?}: {}", stderr(&o));
+        assert_eq!(stdout(&o), "", "{args:?}");
+    }
+}
+
+/// --version goes to stdout with exit 0, like --help.
+#[test]
+fn version_exits_0() {
+    let o = run(&["--version"]);
+    assert_eq!(o.status.code(), Some(0));
+    assert_eq!(
+        stdout(&o),
+        format!("fping-rs {}\n", env!("CARGO_PKG_VERSION"))
+    );
+}
+
 #[test]
 fn raw_socket_without_privilege() {
     let o = run(&["--raw", "-r", "0", "127.0.0.1"]);
