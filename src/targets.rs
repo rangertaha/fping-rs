@@ -4,7 +4,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, ToSocketAddrs};
 use crate::UsageError;
 
 /// Upper limit on generated targets, so a typo like /8 doesn't run away.
-pub const MAX_TARGETS: u128 = 1 << 20;
+pub const MAX_TARGETS: usize = 1 << 20;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Family {
@@ -139,7 +139,7 @@ fn span(first: u128, last: u128, make: impl Fn(u128) -> IpAddr) -> Result<Vec<Ip
     if first > last {
         return Ok(Vec::new());
     }
-    if last - first >= MAX_TARGETS {
+    if last - first >= MAX_TARGETS as u128 {
         return Err(UsageError(format!(
             "range too large (limit is {MAX_TARGETS} addresses)"
         )));
@@ -286,11 +286,11 @@ mod tests {
         );
         // The largest block allowed is exactly the limit.
         assert_eq!(
-            expand_token("10.0.0.0/12").unwrap().unwrap().len() as u128,
+            expand_token("10.0.0.0/12").unwrap().unwrap().len(),
             MAX_TARGETS - 2
         );
         assert_eq!(
-            expand_token("2001:db8::/108").unwrap().unwrap().len() as u128,
+            expand_token("2001:db8::/108").unwrap().unwrap().len(),
             MAX_TARGETS
         );
         assert!(expand_token("2001:db8::/107").is_err());

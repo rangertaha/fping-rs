@@ -17,7 +17,7 @@ use clap::Parser;
 use cli::Cli;
 use engine::{Config, Event, Host, Transport};
 use output::Counts;
-use targets::{Family, Target};
+use targets::{Family, MAX_TARGETS, Target};
 
 /// Like println!, but a write error ends the run with exit code 4 instead of
 /// a panic. A closed pipe never gets here: SIGPIPE ends the process first.
@@ -85,56 +85,56 @@ fn main() -> ExitCode {
     }
 }
 
+/// Adds targets to the list, refusing to grow it past the limit, so a lot
+/// of large blocks fail before all of them are expanded.
+fn add_targets(tokens: &mut Vec<String>, new: Vec<String>) -> Result<(), UsageError> {
+    if tokens.len() + new.len() > MAX_TARGETS {
+        return Err(UsageError(format!(
+            "too many targets (limit is {MAX_TARGETS})"
+        )));
+    }
+    tokens.extend(new);
+    Ok(())
+}
+
+fn expanded(token: String) -> Result<Vec<String>, UsageError> {
+    Ok(match targets::expand_token(&token)? {
+        Some(list) => list.iter().map(IpAddr::to_string).collect(),
+        None => vec![token],
+    })
+}
+
 fn collect_targets(cli: &Cli) -> Result<Vec<String>> {
     let mut tokens: Vec<String> = Vec::new();
     if cli.generate {
-        tokens.extend(
-            targets::generate(&cli.targets)?
-                .iter()
-                .map(IpAddr::to_string),
-        );
+        let list = targets::generate(&cli.targets)?;
+        add_targets(&mut tokens, list.iter().map(IpAddr::to_string).collect())?;
     } else {
         for t in &cli.targets {
-            match targets::expand_token(t)? {
-                Some(list) => tokens.extend(list.iter().map(IpAddr::to_string)),
-                None => tokens.push(t.clone()),
-            }
+            add_targets(&mut tokens, expanded(t.clone())?)?;
         }
     }
 
+    let room = MAX_TARGETS - tokens.len();
     let list = match cli.file.as_deref() {
-        Some("-") => Some(
-            targets::read_list(io::stdin().lock(), targets::MAX_TARGETS as usize)
-                .context("reading stdin")?,
-        ),
+        Some("-") => Some(targets::read_list(io::stdin().lock(), room).context("reading stdin")?),
         Some(path) => {
             let f = std::fs::File::open(path).with_context(|| format!("opening {path}"))?;
             Some(
-                targets::read_list(io::BufReader::new(f), targets::MAX_TARGETS as usize)
+                targets::read_list(io::BufReader::new(f), room)
                     .with_context(|| format!("reading {path}"))?,
             )
         }
-        None if cli.targets.is_empty() && !io::stdin().is_terminal() => Some(
-            targets::read_list(io::stdin().lock(), targets::MAX_TARGETS as usize)
-                .context("reading stdin")?,
-        ),
+        None if cli.targets.is_empty() && !io::stdin().is_terminal() => {
+            Some(targets::read_list(io::stdin().lock(), room).context("reading stdin")?)
+        }
         None => None,
     };
     for t in list.into_iter().flatten() {
-        match targets::expand_token(&t)? {
-            Some(l) => tokens.extend(l.iter().map(IpAddr::to_string)),
-            None => tokens.push(t),
-        }
+        add_targets(&mut tokens, expanded(t)?)?;
     }
     if tokens.is_empty() {
         return Err(UsageError("no targets given (see --help)".into()).into());
-    }
-    if tokens.len() as u128 > targets::MAX_TARGETS {
-        return Err(UsageError(format!(
-            "too many targets (limit is {})",
-            targets::MAX_TARGETS
-        ))
-        .into());
     }
     Ok(tokens)
 }

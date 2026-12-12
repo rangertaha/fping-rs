@@ -251,6 +251,25 @@ fn too_many_targets_exit_3() {
     assert_eq!(stdout(&o), "");
 }
 
+/// The limit is checked while the list is built, so many large blocks are
+/// refused without first expanding all of them. Nothing is sent: the check
+/// fails before any socket is opened.
+#[test]
+fn too_many_targets_refused_early() {
+    let blocks: Vec<String> = (0..16).map(|i| format!("10.{}.0.0/12", i * 16)).collect();
+    let o = Command::new("sh")
+        .args(["-c", r#"ulimit -v 400000 && exec "$@""#, "sh", BIN])
+        .args(&blocks)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(o.status.code(), Some(3), "{}", stderr(&o));
+    assert_eq!(
+        stderr(&o),
+        "fping-rs: too many targets (limit is 1048576)\n"
+    );
+}
+
 #[test]
 fn wrong_family_literals_exit_2() {
     let o = run(&["-6", "127.0.0.1"]);
