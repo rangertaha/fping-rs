@@ -269,7 +269,7 @@ Options from fping releases after 5.1: `-k`/`--fwmark` works, and `--check-sourc
 
 ## Compared with fping
 
-`scripts/compare.sh` (or `make compare`) runs fping 5.1 and fping-rs with the same arguments and compares stdout, stderr and exit codes, with timings and timestamps masked. It runs both inside a throwaway network namespace, so only loopback and TEST-NET-1 (routed to a dummy interface) are used. It covers every fping 5.1 option. Last run: 74 cases the same, 15 known differences. The full list is in the [docs](https://rangertaha.github.io/fping-rs/comparison.html).
+`scripts/compare.sh` (or `make compare`) runs fping 5.1 and fping-rs with the same arguments and compares stdout, stderr and exit codes, with timings and timestamps masked. It runs both inside a throwaway network namespace, so only loopback and TEST-NET-1 (routed to a dummy interface) are used. It covers every fping 5.1 option. Last run: 75 cases the same, 15 known differences. The full list is in the [docs](https://rangertaha.github.io/fping-rs/comparison.html).
 
 The same count mode run with each tool:
 
