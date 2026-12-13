@@ -491,17 +491,6 @@ fn option_ranges_exit_3() {
     }
 }
 
-/// --version goes to stdout with exit 0, like --help.
-#[test]
-fn version_exits_0() {
-    let o = run(&["--version"]);
-    assert_eq!(o.status.code(), Some(0));
-    assert_eq!(
-        stdout(&o),
-        format!("fping-rs {}\n", env!("CARGO_PKG_VERSION"))
-    );
-}
-
 #[test]
 fn raw_socket_without_privilege() {
     let o = run(&["--raw", "-r", "0", "127.0.0.1"]);

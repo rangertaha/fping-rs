@@ -144,6 +144,11 @@ fn collect_targets(cli: &Cli) -> Result<Vec<String>> {
 }
 
 fn run(cli: Cli) -> Result<u8> {
+    if cli.version {
+        // Same shape as fping's "fping: Version 5.1".
+        out!("fping-rs: Version {}", env!("CARGO_PKG_VERSION"));
+        return Ok(0);
+    }
     if !(cli.backoff >= 1.0 && cli.backoff <= 5.0) {
         return Err(UsageError("backoff must be between 1.0 and 5.0".into()).into());
     }

@@ -6,6 +6,7 @@ use clap::Parser;
 #[command(
     name = "fping-rs",
     version,
+    disable_version_flag = true,
     about = "Ping many hosts in parallel with ICMP echo or ARP",
     after_help = "Exit status: 0 all alive, 1 some unreachable, 2 address not found, \
                   3 invalid arguments, 4 system error."
@@ -37,7 +38,7 @@ pub struct Cli {
     pub timeout: Option<u64>,
 
     /// Retries per target when not using -c
-    #[arg(short = 'r', long, default_value_t = 3)]
+    #[arg(short = 'r', long, visible_alias = "retry", default_value_t = 3)]
     pub retries: u32,
 
     /// Multiply the timeout by this after each retry
@@ -58,7 +59,7 @@ pub struct Cli {
     pub alive: bool,
 
     /// Show only unreachable targets
-    #[arg(short = 'u', long)]
+    #[arg(short = 'u', long, visible_alias = "unreach")]
     pub unreachable: bool,
 
     /// Print summary statistics to stderr when done
@@ -100,6 +101,14 @@ pub struct Cli {
     /// Use raw ICMP sockets even if unprivileged ones are allowed
     #[arg(long)]
     pub raw: bool,
+
+    /// Ignored, for compatibility with fping 2.4
+    #[arg(short = 'T', value_name = "N", hide = true)]
+    pub ignored_t: Option<String>,
+
+    /// Print the version
+    #[arg(short = 'v', long, short_alias = 'V')]
+    pub version: bool,
 }
 
 impl Cli {
