@@ -619,3 +619,40 @@ fn check_source_accepted() {
     assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
     assert_eq!(stdout(&o), "127.0.0.1 is alive\n");
 }
+
+/// With --json, -x still sets the exit code but prints nothing besides the
+/// JSON document.
+#[test]
+fn reachable_threshold_json() {
+    if !icmp_ok() {
+        return;
+    }
+    for (n, code) in [("1", 0), ("2", 1)] {
+        let o = run(&["--json", "-x", n, "-r", "0", "127.0.0.1"]);
+        assert_eq!(o.status.code(), Some(code), "{}", stderr(&o));
+        let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+        assert_eq!(v["summary"]["alive"], 1);
+    }
+}
+
+/// -N doesn't put netdata text into --json output.
+#[test]
+fn netdata_json() {
+    if !icmp_ok() {
+        return;
+    }
+    let o = run(&[
+        "--json",
+        "-N",
+        "-Q",
+        "0.1",
+        "-c",
+        "3",
+        "-p",
+        "100",
+        "127.0.0.1",
+    ]);
+    assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+    let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!(v["summary"]["received"], 3);
+}

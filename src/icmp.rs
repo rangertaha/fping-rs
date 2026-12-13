@@ -102,7 +102,11 @@ fn fill_random(buf: &mut [u8]) {
     if usize::try_from(n).is_ok_and(|n| n == buf.len()) {
         return;
     }
-    let mut x = Instant::now().elapsed().as_nanos() as u64 | 1;
+    xorshift_fill(buf, std::process::id().into());
+}
+
+fn xorshift_fill(buf: &mut [u8], seed: u64) {
+    let mut x = seed | 1;
     for b in buf {
         x ^= x << 13;
         x ^= x >> 7;
@@ -550,6 +554,23 @@ mod tests {
         fill_random(&mut b);
         assert_ne!(a, b);
         fill_random(&mut []);
+
+        // The fallback gives varied bytes too, whatever the seed.
+        for seed in [0, 1, u64::MAX] {
+            let mut c = [0u8; 64];
+            xorshift_fill(&mut c, seed);
+            let distinct: std::collections::HashSet<u8> = c.iter().copied().collect();
+            assert!(distinct.len() > 32, "seed {seed}: {c:?}");
+        }
+    }
+
+    #[test]
+    fn setsockopt_errors_are_returned() {
+        let sock = Socket::new(Domain::IPV4, Type::DGRAM, None).unwrap();
+        let e = setsockopt_int(&sock, libc::IPPROTO_IP, -1, 1).unwrap_err();
+        assert_eq!(e.raw_os_error(), Some(libc::ENOPROTOOPT));
+        setsockopt_int(&sock, libc::IPPROTO_IP, libc::IP_TTL, 9).unwrap();
+        assert_eq!(sock.ttl_v4().unwrap(), 9);
     }
 
     #[test]

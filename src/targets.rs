@@ -459,6 +459,9 @@ mod tests {
         if let Some(name) = reverse(v4("127.0.0.1"), 0) {
             assert!(!name.is_empty() && name != "127.0.0.1", "{name}");
         }
+        if let Some(name) = reverse(v4("::1"), 0) {
+            assert!(!name.is_empty() && name != "::1", "{name}");
+        }
         // Addresses without a name are tested end to end in a namespace,
         // where the lookup can't reach a DNS server.
     }

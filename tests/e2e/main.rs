@@ -377,3 +377,21 @@ fn testnet_loop_mode_exit_code() {
     let e = err(&o);
     assert!(e.contains("\n192.0.2.1 : xmt/rcv/%loss = "), "{e}");
 }
+
+/// A target with no route gets fping's send error line and is unreachable.
+#[test]
+fn testnet_send_error() {
+    let Some(o) = run_isolated(&["-r", "0", "127.0.0.1", "10.255.0.1"]) else {
+        return;
+    };
+    assert_eq!(o.status.code(), Some(1), "{}", err(&o));
+    assert_eq!(out(&o), "127.0.0.1 is alive\n10.255.0.1 is unreachable\n");
+    assert_eq!(
+        errors(&o),
+        "10.255.0.1: error while sending ping: Network is unreachable\n"
+    );
+    // -x hides it along with the per-target lines.
+    let o = run_isolated(&["-x", "1", "-r", "0", "127.0.0.1", "10.255.0.1"]).unwrap();
+    assert_eq!(o.status.code(), Some(0), "{}", err(&o));
+    assert_eq!(errors(&o), "");
+}
