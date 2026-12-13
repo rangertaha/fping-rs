@@ -149,6 +149,12 @@ fn run(cli: Cli) -> Result<u8> {
         out!("fping-rs: Version {}", env!("CARGO_PKG_VERSION"));
         return Ok(0);
     }
+    if let Some((name, hint)) = cli.unsupported() {
+        return Err(UsageError(format!(
+            "{name} is not supported: it was added to fping after 5.1{hint}"
+        ))
+        .into());
+    }
     if !(cli.backoff >= 1.0 && cli.backoff <= 5.0) {
         return Err(UsageError("backoff must be between 1.0 and 5.0".into()).into());
     }

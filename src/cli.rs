@@ -174,6 +174,26 @@ pub struct Cli {
     /// Print the version
     #[arg(short = 'v', long, short_alias = 'V')]
     pub version: bool,
+
+    /// Ignored: replies from other addresses than the target's are always ignored
+    #[arg(long, hide = true)]
+    pub check_source: bool,
+
+    // Options added after fping 5.1. They are refused with a clear error.
+    #[arg(long, hide = true)]
+    pub print_ttl: bool,
+    #[arg(long, hide = true)]
+    pub print_tos: bool,
+    #[arg(long, hide = true)]
+    pub icmp_timestamp: bool,
+    #[arg(long, hide = true, value_name = "MS")]
+    pub seqmap_timeout: Option<String>,
+    #[arg(short = 'X', long, hide = true, value_name = "N")]
+    pub fast_reachable: Option<String>,
+    #[arg(long, hide = true, value_name = "FORMAT")]
+    pub timestamp_format: Option<String>,
+    #[arg(short = 'J', hide = true)]
+    pub fping_json: bool,
 }
 
 /// A TOS byte in decimal or 0x hex, like fping takes it.
@@ -195,6 +215,35 @@ fn parse_secs(s: &str) -> Result<f64, String> {
 }
 
 impl Cli {
+    /// The first option given that fping-rs knows from newer fping
+    /// versions but doesn't support, with a hint.
+    pub fn unsupported(&self) -> Option<(&'static str, &'static str)> {
+        [
+            (self.print_ttl, "--print-ttl", ""),
+            (self.print_tos, "--print-tos", ""),
+            (self.icmp_timestamp, "--icmp-timestamp", ""),
+            (self.seqmap_timeout.is_some(), "--seqmap-timeout", ""),
+            (
+                self.fast_reachable.is_some(),
+                "-X/--fast-reachable",
+                " (use -x)",
+            ),
+            (
+                self.timestamp_format.is_some(),
+                "--timestamp-format",
+                " (-D prints Unix time)",
+            ),
+            (
+                self.fping_json,
+                "-J",
+                " (--json prints fping-rs's own JSON format)",
+            ),
+        ]
+        .into_iter()
+        .find(|o| o.0)
+        .map(|(_, name, hint)| (name, hint))
+    }
+
     /// -q, or -Q which implies it: no per-target or per-ping lines and no
     /// resolver errors.
     pub fn quiet(&self) -> bool {

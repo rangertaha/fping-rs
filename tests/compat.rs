@@ -581,3 +581,41 @@ fn all_addresses() {
     want.sort();
     assert_eq!(lines, want);
 }
+
+/// Options newer fping versions added are refused with an error that names
+/// them, not a generic parse error.
+#[test]
+fn newer_fping_options_named() {
+    for (args, name) in [
+        (&["--print-ttl"][..], "--print-ttl"),
+        (&["--print-tos"], "--print-tos"),
+        (&["--icmp-timestamp"], "--icmp-timestamp"),
+        (&["--seqmap-timeout", "100"], "--seqmap-timeout"),
+        (&["--seqmap-timeout=100"], "--seqmap-timeout"),
+        (&["-X", "1"], "-X"),
+        (&["--fast-reachable=1"], "-X"),
+        (&["--timestamp-format", "iso"], "--timestamp-format"),
+        (&["-J"], "-J"),
+    ] {
+        let o = run(&[args, &["127.0.0.1"]].concat());
+        assert_eq!(o.status.code(), Some(3), "{args:?}: {}", stderr(&o));
+        let e = stderr(&o);
+        assert!(
+            e.contains(name) && e.contains("not supported"),
+            "{args:?}: {e}"
+        );
+        assert_eq!(stdout(&o), "", "{args:?}");
+    }
+}
+
+/// --check-source is what fping-rs always does: replies from another
+/// address than the target's are ignored.
+#[test]
+fn check_source_accepted() {
+    if !icmp_ok() {
+        return;
+    }
+    let o = run(&["--check-source", "-r", "0", "127.0.0.1"]);
+    assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+    assert_eq!(stdout(&o), "127.0.0.1 is alive\n");
+}
