@@ -504,3 +504,80 @@ fn reachable_threshold() {
     let o = run(&["-x", "0", "127.0.0.1"]);
     assert_eq!(o.status.code(), Some(3), "{}", stderr(&o));
 }
+
+/// The first name /etc/hosts gives 127.0.0.1, if any. Reverse lookups of it
+/// don't need DNS.
+fn loopback_name() -> Option<String> {
+    let hosts = std::fs::read_to_string("/etc/hosts").ok()?;
+    hosts.lines().find_map(|l| {
+        let mut words = l.split('#').next()?.split_whitespace();
+        (words.next()? == "127.0.0.1").then(|| words.next().map(str::to_string))?
+    })
+}
+
+/// -n shows names for address targets, -d for every target, and with -A
+/// both the name and the address.
+#[test]
+fn reverse_names() {
+    if !icmp_ok() {
+        return;
+    }
+    let Some(name) = loopback_name() else {
+        eprintln!("skipping: 127.0.0.1 has no name in /etc/hosts");
+        return;
+    };
+    let cases: [(&[&str], String); 5] = [
+        (&["-n", "127.0.0.1"], format!("{name} is alive\n")),
+        (
+            &["--name", "-A", "127.0.0.1"],
+            format!("{name} (127.0.0.1) is alive\n"),
+        ),
+        (&["--rdns", "127.0.0.1"], format!("{name} is alive\n")),
+        (
+            &["-d", "-A", "-4", "localhost"],
+            format!("{name} (127.0.0.1) is alive\n"),
+        ),
+        // -n leaves names alone.
+        (
+            &["-n", "-4", "localhost"],
+            "localhost is alive\n".to_string(),
+        ),
+    ];
+    for (args, want) in cases {
+        let o = run(&[args, &["-r", "0"]].concat());
+        assert_eq!(o.status.code(), Some(0), "{args:?}: {}", stderr(&o));
+        assert_eq!(stdout(&o), want, "{args:?}");
+    }
+    let o = run(&["-d", "-c", "1", "127.0.0.1"]);
+    assert!(
+        stdout(&o).starts_with(&format!("{name} : [0], 64 bytes")),
+        "{}",
+        stdout(&o)
+    );
+
+    let o = run(&["-d", "-n", "127.0.0.1"]);
+    assert_eq!(o.status.code(), Some(3), "{}", stderr(&o));
+}
+
+/// -m pings every address a name resolves to, each once.
+#[test]
+fn all_addresses() {
+    if !icmp_ok() {
+        return;
+    }
+    let o = run(&["-m", "-A", "-4", "-r", "0", "localhost"]);
+    assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+    assert_eq!(stdout(&o), "127.0.0.1 is alive\n");
+
+    let o = run(&["--all", "-A", "-r", "0", "localhost", "127.0.0.1"]);
+    assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+    let out = stdout(&o);
+    let mut lines: Vec<&str> = out.lines().collect();
+    lines.sort();
+    let mut want = vec!["127.0.0.1 is alive", "127.0.0.1 is alive"];
+    if ipv6_loopback() && out.contains("::1") {
+        want.push("::1 is alive");
+    }
+    want.sort();
+    assert_eq!(lines, want);
+}

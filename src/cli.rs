@@ -102,7 +102,19 @@ pub struct Cli {
     #[arg(short = 'x', long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..))]
     pub reachable: Option<u32>,
 
-    /// Show addresses instead of the names given
+    /// Show the names of address targets (reverse DNS)
+    #[arg(short = 'n', long, conflicts_with = "rdns")]
+    pub name: bool,
+
+    /// Show every target by its reverse DNS name, even ones given as names
+    #[arg(short = 'd', long)]
+    pub rdns: bool,
+
+    /// Ping every address of each name, not just the first
+    #[arg(short = 'm', long)]
+    pub all: bool,
+
+    /// Show addresses instead of the names given (with -n or -d, both)
     #[arg(short = 'A', long)]
     pub addr: bool,
 

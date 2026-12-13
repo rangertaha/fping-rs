@@ -24,9 +24,14 @@ fn run(args: &[&str]) -> Output {
 
 /// Runs the binary in an isolated namespace. None if that isn't possible here.
 fn run_isolated(args: &[&str]) -> Option<Output> {
+    run_isolated_cmd(&[&[BIN], args].concat())
+}
+
+/// Runs a command, which may wrap the binary, in an isolated namespace.
+fn run_isolated_cmd(argv: &[&str]) -> Option<Output> {
     let mut cmd = Command::new("unshare");
-    cmd.args(["-rn", "sh", "-c", NETNS_SETUP, "sh", BIN])
-        .args(args)
+    cmd.args(["-rn", "sh", "-c", NETNS_SETUP, "sh"])
+        .args(argv)
         .stdin(Stdio::null());
     let probe = Command::new("unshare")
         .args(["-rn", "sh", "-c", NETNS_SETUP, "sh", "true"])
@@ -45,6 +50,15 @@ fn out(o: &Output) -> String {
 
 fn err(o: &Output) -> String {
     String::from_utf8_lossy(&o.stderr).into_owned()
+}
+
+/// stderr without the note printed when falling back to raw sockets.
+fn errors(o: &Output) -> String {
+    err(o)
+        .lines()
+        .filter(|l| !l.starts_with("fping-rs: unprivileged"))
+        .map(|l| format!("{l}\n"))
+        .collect()
 }
 
 fn icmp_ok() -> bool {
@@ -261,4 +275,105 @@ fn count_mode_default_timeout_follows_period() {
     let e = err(&o);
     assert!(e.contains("127.0.0.1 : xmt/rcv/%loss = 1/1/0%"), "{e}");
     assert_eq!(o.status.code(), Some(0), "{e}");
+}
+
+/// Addresses without a reverse DNS name keep the address, as in fping.
+#[test]
+fn testnet_reverse_name_missing() {
+    let Some(o) = run_isolated(&["-A", "-n", "-t", "50", "-r", "0", "192.0.2.1"]) else {
+        return;
+    };
+    assert_eq!(o.status.code(), Some(1), "{}", err(&o));
+    assert_eq!(out(&o), "192.0.2.1 (192.0.2.1) is unreachable\n");
+    let o = run_isolated(&["-d", "-t", "50", "-r", "0", "192.0.2.1"]).unwrap();
+    assert_eq!(out(&o), "192.0.2.1 is unreachable\n");
+}
+
+/// -C shows - for each ping without a reply.
+#[test]
+fn testnet_verbose_count() {
+    let args = [
+        "-C",
+        "2",
+        "-q",
+        "-p",
+        "50",
+        "-t",
+        "50",
+        "127.0.0.1",
+        "192.0.2.1",
+    ];
+    let Some(o) = run_isolated(&args) else {
+        return;
+    };
+    assert_eq!(o.status.code(), Some(1), "{}", err(&o));
+    assert_eq!(out(&o), "");
+    assert_eq!(shape(&errors(&o)), "N : N N\nN : - -\n");
+    assert!(err(&o).contains("192.0.2.1 : - -\n"), "{}", err(&o));
+}
+
+/// -o counts the lost pings times the period.
+#[test]
+fn testnet_outage() {
+    let Some(o) = run_isolated(&["-o", "-q", "-c", "3", "-p", "50", "-t", "40", "192.0.2.1"])
+    else {
+        return;
+    };
+    assert_eq!(o.status.code(), Some(1), "{}", err(&o));
+    assert_eq!(
+        errors(&o),
+        "192.0.2.1 : xmt/rcv/%loss = 3/0/100%, outage(ms) = 150\n"
+    );
+}
+
+/// -x decides the exit code by the number of alive targets alone.
+#[test]
+fn testnet_reachable_threshold() {
+    let args = ["-t", "50", "-r", "0", "127.0.0.1", "192.0.2.1"];
+    let Some(o) = run_isolated(&[&["-x", "2"], &args[..]].concat()) else {
+        return;
+    };
+    assert_eq!(o.status.code(), Some(1), "{}", err(&o));
+    assert_eq!(
+        out(&o),
+        "Not enough hosts reachable (required: 2, reachable: 1)\n"
+    );
+    let o = run_isolated(&[&["-x", "1", "-u"], &args[..]].concat()).unwrap();
+    assert_eq!(o.status.code(), Some(0), "{}", err(&o));
+    assert_eq!(
+        out(&o),
+        "192.0.2.1\nEnough hosts reachable (required: 1, reachable: 1)\n"
+    );
+}
+
+/// Loop mode exits 1 after Ctrl-C if a target never answered.
+#[test]
+fn testnet_loop_mode_exit_code() {
+    let argv = [
+        "timeout",
+        "--preserve-status",
+        "-s",
+        "INT",
+        "0.5",
+        BIN,
+        "-l",
+        "-p",
+        "100",
+        "-t",
+        "50",
+        "127.0.0.1",
+        "192.0.2.1",
+    ];
+    let Some(o) = run_isolated_cmd(&argv) else {
+        return;
+    };
+    assert_eq!(o.status.code(), Some(1), "{}", err(&o));
+    let stdout = out(&o);
+    assert!(
+        stdout.contains("192.0.2.1 : [0], timed out (NaN avg, 100% loss)\n"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("127.0.0.1 : [2], 64 bytes"), "{stdout}");
+    let e = err(&o);
+    assert!(e.contains("\n192.0.2.1 : xmt/rcv/%loss = "), "{e}");
 }

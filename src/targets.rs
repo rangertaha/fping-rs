@@ -13,11 +13,12 @@ pub enum Family {
     V6,
 }
 
-/// A target after expansion and name resolution.
+/// A target after expansion and name resolution: one address, or with -m
+/// every address of the name.
 #[derive(Debug, Clone)]
 pub struct Target {
     pub name: String,
-    pub resolved: Result<(IpAddr, u32), String>,
+    pub resolved: Result<Vec<(IpAddr, u32)>, String>,
 }
 
 /// Expands CIDR blocks and start-end ranges. Returns None for a plain host.
@@ -181,6 +182,12 @@ pub fn read_list(mut reader: impl BufRead, max: usize) -> std::io::Result<Vec<St
 
 /// Resolves a host name or address literal to one address and IPv6 scope id.
 pub fn resolve(name: &str, family: Family) -> Result<(IpAddr, u32), String> {
+    resolve_all(name, family).map(|list| list[0])
+}
+
+/// Resolves a host name or address literal to all its addresses, in the
+/// resolver's order and each once. Never returns an empty list.
+pub fn resolve_all(name: &str, family: Family) -> Result<Vec<(IpAddr, u32)>, String> {
     let wanted = |a: &IpAddr| match family {
         Family::Any => true,
         Family::V4 => a.is_ipv4(),
@@ -188,7 +195,7 @@ pub fn resolve(name: &str, family: Family) -> Result<(IpAddr, u32), String> {
     };
     if let Ok(addr) = name.parse::<IpAddr>() {
         return if wanted(&addr) {
-            Ok((addr, 0))
+            Ok(vec![(addr, 0)])
         } else {
             Err("Address family for hostname not supported".into())
         };
@@ -199,14 +206,48 @@ pub fn resolve(name: &str, family: Family) -> Result<(IpAddr, u32), String> {
             .map(str::to_string)
             .unwrap_or(msg)
     })?;
-    addrs
-        .filter(|a| wanted(&a.ip()))
-        .map(|a| match a {
+    let mut list: Vec<(IpAddr, u32)> = Vec::new();
+    for a in addrs.filter(|a| wanted(&a.ip())) {
+        let a = match a {
             SocketAddr::V4(v4) => (IpAddr::V4(*v4.ip()), 0),
             SocketAddr::V6(v6) => (IpAddr::V6(*v6.ip()), v6.scope_id()),
-        })
-        .next()
-        .ok_or_else(|| "no address for the requested family".into())
+        };
+        if !list.contains(&a) {
+            list.push(a);
+        }
+    }
+    if list.is_empty() {
+        return Err("no address for the requested family".into());
+    }
+    Ok(list)
+}
+
+/// The name an address resolves back to (-n, -d), if it has one.
+pub fn reverse(addr: IpAddr, scope: u32) -> Option<String> {
+    let sa: socket2::SockAddr = match addr {
+        IpAddr::V4(a) => SocketAddr::from((a, 0)).into(),
+        IpAddr::V6(a) => SocketAddr::V6(std::net::SocketAddrV6::new(a, 0, 0, scope)).into(),
+    };
+    let mut host = [0 as libc::c_char; libc::NI_MAXHOST as usize];
+    // SAFETY: sa is a valid socket address of the given length, and host
+    // is a writable buffer of the given size.
+    let rc = unsafe {
+        libc::getnameinfo(
+            sa.as_ptr().cast(),
+            sa.len(),
+            host.as_mut_ptr(),
+            host.len() as libc::socklen_t,
+            std::ptr::null_mut(),
+            0,
+            libc::NI_NAMEREQD,
+        )
+    };
+    if rc != 0 {
+        return None;
+    }
+    // SAFETY: getnameinfo wrote a NUL terminated string into host.
+    let name = unsafe { std::ffi::CStr::from_ptr(host.as_ptr()) };
+    Some(name.to_string_lossy().into_owned())
 }
 
 #[cfg(test)]
@@ -395,6 +436,10 @@ mod tests {
             v4("127.0.0.1")
         );
         assert_eq!(resolve("::1", Family::V6).unwrap().0, v4("::1"));
+        assert_eq!(
+            resolve_all("::1", Family::Any).unwrap(),
+            vec![(v4("::1"), 0)]
+        );
         assert!(resolve("::1", Family::V4).is_err());
         assert!(resolve("127.0.0.1", Family::V6).is_err());
     }
@@ -403,6 +448,19 @@ mod tests {
     fn resolve_localhost() {
         let (addr, _) = resolve("localhost", Family::V4).unwrap();
         assert!(addr.is_loopback());
+        // glibc hands out each address once per socket type; we keep one.
+        let all = resolve_all("localhost", Family::V4).unwrap();
+        assert_eq!(all.len(), 1, "{all:?}");
+    }
+
+    #[test]
+    fn reverse_lookup() {
+        // /etc/hosts has a name for 127.0.0.1 on any usual system; no DNS.
+        if let Some(name) = reverse(v4("127.0.0.1"), 0) {
+            assert!(!name.is_empty() && name != "127.0.0.1", "{name}");
+        }
+        // Addresses without a name are tested end to end in a namespace,
+        // where the lookup can't reach a DNS server.
     }
 }
 

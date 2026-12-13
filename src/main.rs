@@ -163,7 +163,11 @@ fn run(cli: Cli) -> Result<u8> {
     let resolved: Vec<Target> = collect_targets(&cli)?
         .into_iter()
         .map(|name| {
-            let resolved = targets::resolve(&name, family);
+            let resolved = if cli.all {
+                targets::resolve_all(&name, family)
+            } else {
+                targets::resolve(&name, family).map(|a| vec![a])
+            };
             Target { name, resolved }
         })
         .collect();
@@ -172,9 +176,14 @@ fn run(cli: Cli) -> Result<u8> {
     let mut hosts = Vec::new();
     for t in resolved {
         match t.resolved {
-            Ok((addr, scope)) => {
-                let name = if cli.addr { addr.to_string() } else { t.name };
-                hosts.push(Host::new(name, addr, scope));
+            Ok(list) => {
+                for (addr, scope) in list {
+                    hosts.push(Host::new(
+                        display_name(&cli, &t.name, addr, scope),
+                        addr,
+                        scope,
+                    ));
+                }
             }
             Err(e) => {
                 if !cli.json && !cli.quiet() {
@@ -359,6 +368,25 @@ fn strip_os_error(msg: &str) -> &str {
     match msg.rfind(" (os error ") {
         Some(i) if msg.ends_with(')') => &msg[..i],
         _ => msg,
+    }
+}
+
+/// The name a target is shown by: as given, its address (-A), its reverse
+/// DNS name (-n for address targets, -d for all), or the name and address
+/// (-A with -n or -d), like fping.
+fn display_name(cli: &Cli, given: &str, addr: IpAddr, scope: u32) -> String {
+    let lookup = cli.rdns || (cli.name && given.parse::<IpAddr>().is_ok());
+    if lookup {
+        let name = targets::reverse(addr, scope).unwrap_or_else(|| given.to_string());
+        if cli.addr {
+            format!("{name} ({addr})")
+        } else {
+            name
+        }
+    } else if cli.addr {
+        addr.to_string()
+    } else {
+        given.to_string()
     }
 }
 
