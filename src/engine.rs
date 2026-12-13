@@ -282,7 +282,15 @@ pub fn run<T: Transport>(
     while remaining > 0 {
         let report_due = match (next_report, cfg.report_every) {
             (Some(at), Some(every)) if Instant::now() >= at => {
-                next_report = Some(at + every);
+                // Keep to the schedule, but after a long stall (a stopped
+                // process, a suspended machine) start over instead of
+                // making up for every missed report at once.
+                let now = Instant::now();
+                next_report = Some(if at + every > now {
+                    at + every
+                } else {
+                    now + every
+                });
                 true
             }
             _ => false,
@@ -1031,6 +1039,55 @@ mod tests {
 
     /// A snapshot shows the counts since the last one, which then start over.
     /// Like fping, pings still waiting for a reply are left out.
+    /// A transport whose first wait stalls far past several report times.
+    struct Stall {
+        inner: Fake,
+        stalled: bool,
+    }
+
+    impl Transport for Stall {
+        fn send(&mut self, addr: IpAddr, scope: u32, seq: u16) -> io::Result<()> {
+            self.inner.send(addr, scope, seq)
+        }
+        fn wait(&mut self, timeout: Duration) -> io::Result<Vec<Reply>> {
+            if !self.stalled {
+                self.stalled = true;
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            self.inner.wait(timeout)
+        }
+    }
+
+    #[test]
+    fn missed_reports_are_not_made_up() {
+        let mut t = Stall {
+            inner: Fake::new(&["10.0.0.1"]),
+            stalled: false,
+        };
+        let mut hs = hosts(&["10.0.0.1"]);
+        let mut c = cfg(Some(3));
+        c.period = Duration::from_millis(80);
+        c.report_every = Some(Duration::from_millis(10));
+        let mut reports = Vec::new();
+        let start = Instant::now();
+        run(
+            &mut t,
+            &mut hs,
+            &c,
+            &Signals::new(),
+            |_, _| {},
+            |_| reports.push(start.elapsed()),
+        )
+        .unwrap();
+        // The 100 ms stall missed about ten reports; only one is made for
+        // them, and the next comes a full interval later.
+        assert!(reports.len() >= 2, "{reports:?}");
+        assert!(
+            reports[1] - reports[0] >= Duration::from_millis(9),
+            "{reports:?}"
+        );
+    }
+
     #[test]
     fn periodic_reports() {
         let mut fake = Fake::new(&["10.0.0.1"]);
