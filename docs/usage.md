@@ -92,6 +92,44 @@ $ fping-rs --json -c 2 -p 100 127.0.0.1
 }
 ```
 
+Verbose count mode (`-C`) prints the per-ping lines like `-c`, then each target's round trip times on one line, with `-` for a ping that got no reply. With `-q` only that part is printed, which is the format tools like SmokePing read:
+
+```
+$ fping-rs -C 3 -q -t 100 127.0.0.1 ::1 192.0.2.1
+127.0.0.1 : 0.008 0.025 0.012
+::1       : 0.013 0.023 0.007
+192.0.2.1 : - - -
+```
+
+Loop mode (`-l`) pings until Ctrl-C and then prints the summary. `-D` puts a Unix timestamp in front of each per-ping line:
+
+```
+$ fping-rs -D -l -p 500 127.0.0.1
+[1797132554.39921] 127.0.0.1 : [0], 64 bytes, 0.007 ms (0.007 avg, 0% loss)
+[1797132554.89979] 127.0.0.1 : [1], 64 bytes, 0.009 ms (0.008 avg, 0% loss)
+[1797132555.40065] 127.0.0.1 : [2], 64 bytes, 0.023 ms (0.013 avg, 0% loss)
+^C
+127.0.0.1 : xmt/rcv/%loss = 3/3/0%, min/avg/max = 0.007/0.013/0.023
+```
+
+`-Q SECS` is `-q` plus the counts since the last report every SECS seconds (with `-N`, in netdata's format on stdout), and `-o` adds the outage time (lost pings times `-p`) to the summaries. `-x N` says whether at least N targets are alive and sets the exit code to match:
+
+```
+$ fping-rs -x 2 -t 100 -r 1 127.0.0.1 192.0.2.1
+Not enough hosts reachable (required: 2, reachable: 1)
+$ echo $?
+1
+```
+
+`-n` shows the reverse DNS names of address targets, `-d` of all targets, and with `-A` both:
+
+```
+$ fping-rs -A -n 127.0.0.1
+localhost (127.0.0.1) is alive
+```
+
+`-m` pings every address a name resolves to. `-S`, `-I`, `-H`, `-O`, `-M`, `-R` and `-k` set the source address, interface, TTL, type of service, Don't Fragment bit, random payload and firewall mark.
+
 ARP mode sends ARP requests on the interface whose subnet holds the target, or the one given with `-I`. Without `-I` all targets have to be on that one subnet. I've only tested it inside network namespaces with a veth pair (no root needed for that), not on a real LAN:
 
 ```
@@ -119,3 +157,5 @@ Exit codes:
 * 2 a name or address could not be resolved
 * 3 invalid arguments
 * 4 system error (sockets, files)
+
+With `-x` the exit code is 0 if enough targets are alive and 1 if not.

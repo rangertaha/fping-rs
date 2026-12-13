@@ -8,7 +8,7 @@ A Rust rewrite of fping and arping. Pings many hosts in parallel with ICMP echo 
 * Uses unprivileged ICMP sockets when the system allows it, raw sockets otherwise
 * ARP mode for hosts on a local subnet
 * Targets from arguments, CIDR blocks, start-end ranges, a file or stdin
-* fping style options, output and exit codes
+* Takes every fping 5.1 option, with fping style output and exit codes
 * JSON output
 
 Only ping hosts and networks you own or are allowed to test.

@@ -8,7 +8,7 @@ A Rust rewrite of fping and arping. Pings many hosts in parallel with ICMP echo 
 * Uses unprivileged ICMP sockets when the system allows it, raw sockets otherwise
 * ARP mode for hosts on a local subnet
 * Targets from arguments, CIDR blocks, start-end ranges, a file or stdin
-* fping style options, output and exit codes
+* Takes every fping 5.1 option, with fping style output and exit codes
 * JSON output
 
 Only ping hosts and networks you own or are allowed to test.
@@ -160,6 +160,44 @@ $ fping-rs --json -c 2 -p 100 127.0.0.1
 }
 ```
 
+Verbose count mode (`-C`) prints the per-ping lines like `-c`, then each target's round trip times on one line, with `-` for a ping that got no reply. With `-q` only that part is printed, which is the format tools like SmokePing read:
+
+```
+$ fping-rs -C 3 -q -t 100 127.0.0.1 ::1 192.0.2.1
+127.0.0.1 : 0.008 0.025 0.012
+::1       : 0.013 0.023 0.007
+192.0.2.1 : - - -
+```
+
+Loop mode (`-l`) pings until Ctrl-C and then prints the summary. `-D` puts a Unix timestamp in front of each per-ping line:
+
+```
+$ fping-rs -D -l -p 500 127.0.0.1
+[1797132554.39921] 127.0.0.1 : [0], 64 bytes, 0.007 ms (0.007 avg, 0% loss)
+[1797132554.89979] 127.0.0.1 : [1], 64 bytes, 0.009 ms (0.008 avg, 0% loss)
+[1797132555.40065] 127.0.0.1 : [2], 64 bytes, 0.023 ms (0.013 avg, 0% loss)
+^C
+127.0.0.1 : xmt/rcv/%loss = 3/3/0%, min/avg/max = 0.007/0.013/0.023
+```
+
+`-Q SECS` is `-q` plus the counts since the last report every SECS seconds (with `-N`, in netdata's format on stdout), and `-o` adds the outage time (lost pings times `-p`) to the summaries. `-x N` says whether at least N targets are alive and sets the exit code to match:
+
+```
+$ fping-rs -x 2 -t 100 -r 1 127.0.0.1 192.0.2.1
+Not enough hosts reachable (required: 2, reachable: 1)
+$ echo $?
+1
+```
+
+`-n` shows the reverse DNS names of address targets, `-d` of all targets, and with `-A` both:
+
+```
+$ fping-rs -A -n 127.0.0.1
+localhost (127.0.0.1) is alive
+```
+
+`-m` pings every address a name resolves to. `-S`, `-I`, `-H`, `-O`, `-M`, `-R` and `-k` set the source address, interface, TTL, type of service, Don't Fragment bit, random payload and firewall mark.
+
 ARP mode sends ARP requests on the interface whose subnet holds the target, or the one given with `-I`. Without `-I` all targets have to be on that one subnet. I've only tested it inside network namespaces with a veth pair (no root needed for that), not on a real LAN:
 
 ```
@@ -188,34 +226,50 @@ Exit codes:
 * 3 invalid arguments
 * 4 system error (sockets, files)
 
+With `-x` the exit code is 0 if enough targets are alive and 1 if not.
+
+## Compatibility with fping
+
+fping-rs takes every option of fping 5.1 with the same meaning, so scripts written for fping work with it. This is how each one maps:
+
+| fping 5.1 | fping-rs | Notes |
+|---|---|---|
+| `-4`, `--ipv4` / `-6`, `--ipv6` | same | |
+| `-a`, `--alive` / `-u`, `--unreach` | same | `--unreach` is an alias of `--unreachable` |
+| `-A`, `--addr` | same | |
+| `-b`, `--size` | same | at most 65000 |
+| `-B`, `--backoff` | same | |
+| `-c`, `--count` / `-C`, `--vcount` | same | |
+| `-d`, `--rdns` / `-n`, `--name` | same | |
+| `-D`, `--timestamp` | same | |
+| `-e`, `--elapsed` | same | |
+| `-f`, `--file` | same | |
+| `-g`, `--generate` | same | at most 1048576 addresses |
+| `-h`, `--help` | same | own help text |
+| `-H`, `--ttl` | same | |
+| `-i`, `--interval` / `-p`, `--period` | same | |
+| `-I`, `--iface` | same | `--iface` is an alias of `--interface`; with `--arp`, the interface for ARP |
+| `-l`, `--loop` | same | |
+| `-m`, `--all` | same | each address once |
+| `-M`, `--dontfrag` | same | |
+| `-N`, `--netdata` | same | like fping, only with `-Q` |
+| `-o`, `--outage` | same | |
+| `-O`, `--tos` | same | 0 to 255 only |
+| `-q`, `--quiet` / `-Q`, `--squiet` | same | `-q` also hides loop mode's per-ping lines |
+| `-r`, `--retry` | same | `--retry` is an alias of `--retries` |
+| `-R`, `--random` | same | |
+| `-s`, `--stats` | same | worded a little differently |
+| `-S`, `--src` | same | |
+| `-t`, `--timeout` | same | |
+| `-T N` | accepted and ignored | as in fping |
+| `-v`, `--version` | same | `-V` works too |
+| `-x`, `--reachable` | same | |
+
+Options from fping releases after 5.1: `-k`/`--fwmark` works, and `--check-source` is accepted since fping-rs always ignores replies from other addresses. `-X`/`--fast-reachable`, `--print-ttl`, `--print-tos`, `--icmp-timestamp`, `--seqmap-timeout`, `--timestamp-format` and `-J` stop with an error that names the option. fping-rs has its own `--json` with a different format.
+
 ## Compared with fping
 
-`scripts/compare.sh` (or `make compare`) runs fping 5.1 and fping-rs with the same arguments and compares stdout, stderr and exit codes, with timings masked. It runs both inside a throwaway network namespace, so only loopback and TEST-NET-1 (routed to a dummy interface) are used. Last run: 20 cases the same, 2 known differences.
-
-```
-127.0.0.1 ::1 localhost                          exit 0/0  same
--e 127.0.0.1                                     exit 0/0  same
--A localhost                                     exit 0/0  same
--g 127.0.0.0/30                                  exit 0/0  same
--g 127.0.0.1 127.0.0.4                           exit 0/0  same
--f hosts                                         exit 0/0  same
--a -t 50 -r 0 127.0.0.1 192.0.2.1                exit 1/1  same
--u -t 50 -r 0 127.0.0.1 192.0.2.1                exit 1/1  same
--t 50 -r 1 127.0.0.1 192.0.2.1                   exit 1/1  same
--r 3 127.0.0.1 10.255.0.1                        exit 1/1  same
--r 0 -u 127.0.0.1 10.255.0.1                     exit 1/1  same
--c 1 -t 50 127.0.0.1 10.255.0.1                  exit 1/1  same
--c 3 -p 100 127.0.0.1 ::1                        exit 0/0  same
--c 2 -p 100 -t 100 127.0.0.1 192.0.2.1           exit 1/1  same
--q -c 2 -p 100 -t 100 127.0.0.1 192.0.2.1        exit 1/1  same
--q -t 50 -r 0 127.0.0.1 192.0.2.1 nohost.invalid exit 2/2  same
--a -c 2 -p 100 -t 100 127.0.0.1 192.0.2.1        exit 1/1  same
--4 ::1                                           exit 2/2  same
--6 127.0.0.1                                     exit 2/2  same
--s -r 0 -t 50 127.0.0.1 192.0.2.1                exit 1/1  differs (known)
--c 0 127.0.0.1                                   exit 1/3  differs (known)
--t 50 -r 0 127.0.0.1 nohost.invalid              exit 2/2  same
-```
+`scripts/compare.sh` (or `make compare`) runs fping 5.1 and fping-rs with the same arguments and compares stdout, stderr and exit codes, with timings and timestamps masked. It runs both inside a throwaway network namespace, so only loopback and TEST-NET-1 (routed to a dummy interface) are used. It covers every fping 5.1 option. Last run: 74 cases the same, 15 known differences. The full list is in the [docs](https://rangertaha.github.io/fping-rs/comparison.html).
 
 The same count mode run with each tool:
 
@@ -224,11 +278,17 @@ The same count mode run with each tool:
 
 Differences on purpose:
 
-* Invalid arguments exit with 3 and a short error. fping prints its usage and exits with 1.
+* Invalid arguments exit with 3 and a short error. fping prints its usage and exits with 1. That includes options that can't go together, like `-l` with `-c`, `-a` with `-u` and `-d` with `-n`.
 * The `-s` block says "ICMP Echo requests sent" and "replies received", has no "other ICMP received" line, and shows `-` instead of 0 when there were no replies.
 * `-g` and ranges are limited to 1048576 addresses. fping will expand a /8.
 * fping-rs prints a note on stderr when it falls back to raw sockets.
-* `--json`, `--arp` and `--raw` are new. fping options like `-l`, `-C`, `-D`, `-n`, `-S`, `-H` and `-x` aren't there yet.
+* In loop mode fping 5.1 still prints the per-ping lines with `-q` or `-x`. fping-rs hides them, as fping's man page describes.
+* `-m` pings each address once. fping 5.1 can list an address twice when the resolver returns it more than once.
+* Errors setting up the sockets (`-S`, `-I`, `-k`) have their own wording and exit with 4. fping exits with 1 for a bad `-I`.
+* `-O` takes 0 to 255, `-b` at most 65000, and `-t` and `-p` at least 1. fping takes larger or zero values.
+* `-v` prints "fping-rs: Version 0.1.0".
+* The fping options added after 5.1 listed above, apart from `-k` and `--check-source`, aren't supported.
+* `--json`, `--arp` and `--raw` are new.
 
 ## Contributing
 
@@ -236,9 +296,7 @@ See [CONTRIBUTING.md](CONTRIBUTING.md). Docs are in `docs/` and published with G
 
 ## TODO
 
-* Loop mode (`-l`) and verbose count mode (`-C`)
 * Report ICMP errors like host unreachable (IP_RECVERR)
-* Reverse DNS (`-n`, `-d`) and source address (`-S`)
 * Resolve names in parallel
 * Test ARP mode on real hardware
 

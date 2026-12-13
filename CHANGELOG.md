@@ -13,9 +13,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - ICMP echo to many IPv4 and IPv6 hosts in parallel
 - Unprivileged ICMP sockets, with raw sockets as a fallback
-- ARP mode (`--arp`, `-I`) for hosts on a local subnet
+- ARP mode (`--arp`) for hosts on a local subnet
 - Targets from arguments, CIDR blocks, start-end ranges, files and stdin
-- Options `-c`, `-p`, `-t`, `-r`, `-B`, `-i`, `-b`, `-a`, `-u`, `-s`, `-e`, `-q`, `-A`, `-4`, `-6`
+- Every fping 5.1 option: `-4`, `-6`, `-a`, `-A`, `-b`, `-B`, `-c`, `-C`, `-d`, `-D`, `-e`, `-f`, `-g`, `-H`, `-i`, `-I`, `-l`, `-m`, `-M`, `-n`, `-N`, `-o`, `-O`, `-p`, `-q`, `-Q`, `-r`, `-R`, `-s`, `-S`, `-t`, `-T` (ignored), `-u`, `-v`, `-x`, with fping's long spellings like `--retry`, `--unreach` and `--iface`
+- `-k` (fwmark) and `--check-source` from newer fping versions; their other newer options stop with an error that names them
+- `-v` prints the version like fping does
 - `-q` hides per-target lines, per-ping results and errors, like fping
 - Count mode prints a line for each ping that times out, like fping
 - Count mode waits up to the `-p` period (at most 2000 ms) for replies unless `-t` is given, like fping
