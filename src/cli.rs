@@ -9,7 +9,12 @@ use clap::Parser;
     disable_version_flag = true,
     about = "Ping many hosts in parallel with ICMP echo or ARP",
     after_help = "Exit status: 0 all alive, 1 some unreachable, 2 address not found, \
-                  3 invalid arguments, 4 system error."
+                  3 invalid arguments, 4 system error. With -x: 0 if enough targets are \
+                  alive, 1 if not.\n\n\
+                  For fping compatibility, --retry, --unreach and --iface are the same as \
+                  --retries, --unreachable and --interface, -V is the same as -v, -T N is \
+                  accepted and ignored, and so is --check-source (replies from other addresses \
+                  are always ignored)."
 )]
 pub struct Cli {
     /// Hosts, addresses, CIDR blocks (10.0.0.0/24) or ranges (10.0.0.1-10.0.0.9, 10.0.0.1-9)
@@ -24,7 +29,7 @@ pub struct Cli {
     pub file: Option<std::path::PathBuf>,
 
     /// Send this many pings to each target and print per-ping results
-    #[arg(short = 'c', long, value_parser = clap::value_parser!(u32).range(1..))]
+    #[arg(short = 'c', long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..))]
     pub count: Option<u32>,
 
     /// Like -c, and print each target's round trip times on one line at the end
@@ -45,12 +50,18 @@ pub struct Cli {
           value_parser = clap::value_parser!(u64).range(1..))]
     pub timeout: Option<u64>,
 
-    /// Retries per target when not using -c
-    #[arg(short = 'r', long, visible_alias = "retry", default_value_t = 3)]
+    /// Retries per target in the default mode (not -c, -C or -l)
+    #[arg(
+        short = 'r',
+        long,
+        visible_alias = "retry",
+        value_name = "N",
+        default_value_t = 3
+    )]
     pub retries: u32,
 
     /// Multiply the timeout by this after each retry
-    #[arg(short = 'B', long, default_value_t = 1.5)]
+    #[arg(short = 'B', long, value_name = "N", default_value_t = 1.5)]
     pub backoff: f64,
 
     /// Minimum time between any two packets sent, in ms
