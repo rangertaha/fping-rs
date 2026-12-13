@@ -223,7 +223,18 @@ fn run(cli: Cli) -> Result<u8> {
     } else {
         let need_v4 = hosts.iter().any(|h| h.addr.is_ipv4());
         let need_v6 = hosts.iter().any(|h| h.addr.is_ipv6());
-        let mut t = icmp::IcmpTransport::open(need_v4, need_v6, cli.raw, cli.size as usize)?;
+        let opts = icmp::Options {
+            force_raw: cli.raw,
+            payload_len: cli.size as usize,
+            interface: cli.interface.clone(),
+            src: cli.src,
+            ttl: cli.ttl,
+            tos: cli.tos,
+            dontfrag: cli.dontfrag,
+            random: cli.random,
+            fwmark: cli.fwmark,
+        };
+        let mut t = icmp::IcmpTransport::open(need_v4, need_v6, &opts)?;
         drop_privileges()?;
         for note in &t.notes {
             errln!("fping-rs: {note}");

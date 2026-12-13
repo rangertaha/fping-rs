@@ -80,6 +80,111 @@ pub fn parse_echo_reply(buf: &[u8], v6: bool, ip_header: bool) -> Option<EchoRep
     })
 }
 
+/// Socket and packet options from the command line.
+#[derive(Debug, Clone, Default)]
+pub struct Options {
+    pub force_raw: bool,
+    pub payload_len: usize,
+    pub interface: Option<String>,
+    pub src: Option<IpAddr>,
+    pub ttl: Option<u8>,
+    pub tos: Option<u8>,
+    pub dontfrag: bool,
+    pub random: bool,
+    pub fwmark: Option<u32>,
+}
+
+/// Fills `buf` with random bytes from the kernel. Falls back to a simple
+/// generator if getrandom fails, since the data only has to look random.
+fn fill_random(buf: &mut [u8]) {
+    // SAFETY: buf is valid for writes of buf.len() bytes.
+    let n = unsafe { libc::getrandom(buf.as_mut_ptr().cast(), buf.len(), libc::GRND_NONBLOCK) };
+    if usize::try_from(n).is_ok_and(|n| n == buf.len()) {
+        return;
+    }
+    let mut x = Instant::now().elapsed().as_nanos() as u64 | 1;
+    for b in buf {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        *b = x as u8;
+    }
+}
+
+fn setsockopt_int(
+    sock: &Socket,
+    level: libc::c_int,
+    name: libc::c_int,
+    value: libc::c_int,
+) -> io::Result<()> {
+    // SAFETY: value lives for the call and its size is passed along.
+    let rc = unsafe {
+        libc::setsockopt(
+            sock.as_raw_fd(),
+            level,
+            name,
+            (&value as *const libc::c_int).cast(),
+            std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+        )
+    };
+    if rc == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+/// Applies the -I, -S, -H, -O, -M and -k options to a new socket.
+fn apply_options(sock: &Socket, v6: bool, opts: &Options) -> Result<()> {
+    if let Some(name) = &opts.interface {
+        sock.bind_device(Some(name.as_bytes()))
+            .map_err(|e| anyhow!("cannot bind to interface {name}: {e}"))?;
+    }
+    if let Some(src) = opts.src.filter(|a| a.is_ipv6() == v6) {
+        sock.bind(&SocketAddr::new(src, 0).into())
+            .map_err(|e| anyhow!("cannot bind source address {src}: {e}"))?;
+    }
+    if let Some(ttl) = opts.ttl {
+        let res = if v6 {
+            sock.set_unicast_hops_v6(ttl.into())
+        } else {
+            sock.set_ttl_v4(ttl.into())
+        };
+        res.map_err(|e| anyhow!("cannot set TTL {ttl}: {e}"))?;
+    }
+    if let Some(tos) = opts.tos {
+        let res = if v6 {
+            sock.set_tclass_v6(tos.into())
+        } else {
+            sock.set_tos_v4(tos.into())
+        };
+        res.map_err(|e| anyhow!("cannot set type of service {tos}: {e}"))?;
+    }
+    if opts.dontfrag {
+        let res = if v6 {
+            setsockopt_int(
+                sock,
+                libc::IPPROTO_IPV6,
+                libc::IPV6_MTU_DISCOVER,
+                libc::IPV6_PMTUDISC_DO,
+            )
+        } else {
+            setsockopt_int(
+                sock,
+                libc::IPPROTO_IP,
+                libc::IP_MTU_DISCOVER,
+                libc::IP_PMTUDISC_DO,
+            )
+        };
+        res.map_err(|e| anyhow!("cannot set the Don't Fragment bit: {e}"))?;
+    }
+    if let Some(mark) = opts.fwmark {
+        sock.set_mark(mark)
+            .map_err(|e| anyhow!("cannot set fwmark {mark}: {e}; it needs CAP_NET_ADMIN"))?;
+    }
+    Ok(())
+}
+
 struct IcmpSocket {
     sock: Socket,
     v6: bool,
@@ -92,6 +197,7 @@ pub struct IcmpTransport {
     v6: Option<IcmpSocket>,
     ident: u16,
     payload_len: usize,
+    random: bool,
     buf: Vec<MaybeUninit<u8>>,
     pub notes: Vec<String>,
 }
@@ -112,7 +218,8 @@ fn privilege_hint() -> String {
     )
 }
 
-fn open_socket(v6: bool, force_raw: bool, notes: &mut Vec<String>) -> Result<IcmpSocket> {
+fn open_socket(v6: bool, opts: &Options, notes: &mut Vec<String>) -> Result<IcmpSocket> {
+    let force_raw = opts.force_raw;
     let (domain, proto) = if v6 {
         (Domain::IPV6, Protocol::ICMPV6)
     } else {
@@ -155,6 +262,7 @@ fn open_socket(v6: bool, force_raw: bool, notes: &mut Vec<String>) -> Result<Icm
     })?;
     sock.set_nonblocking(true)?;
     let _ = sock.set_recv_buffer_size(1 << 20);
+    apply_options(&sock, v6, opts)?;
     Ok(IcmpSocket { sock, v6, raw })
 }
 
@@ -166,15 +274,15 @@ fn is_denied(e: &io::Error) -> bool {
 }
 
 impl IcmpTransport {
-    pub fn open(need_v4: bool, need_v6: bool, force_raw: bool, payload_len: usize) -> Result<Self> {
+    pub fn open(need_v4: bool, need_v6: bool, opts: &Options) -> Result<Self> {
         let mut notes = Vec::new();
         let v4 = if need_v4 {
-            Some(open_socket(false, force_raw, &mut notes)?)
+            Some(open_socket(false, opts, &mut notes)?)
         } else {
             None
         };
         let v6 = if need_v6 {
-            Some(open_socket(true, force_raw, &mut notes)?)
+            Some(open_socket(true, opts, &mut notes)?)
         } else {
             None
         };
@@ -182,7 +290,8 @@ impl IcmpTransport {
             v4,
             v6,
             ident: (std::process::id() & 0xffff) as u16,
-            payload_len,
+            payload_len: opts.payload_len,
+            random: opts.random,
             buf: vec![MaybeUninit::uninit(); 65536],
             notes,
         })
@@ -228,7 +337,15 @@ impl Transport for IcmpTransport {
         let sock = sock
             .as_ref()
             .ok_or_else(|| io::Error::other("no socket for this address family"))?;
-        let pkt = echo_request(sock.v6, self.ident, seq, self.payload_len);
+        let mut pkt = echo_request(sock.v6, self.ident, seq, self.payload_len);
+        if self.random {
+            fill_random(&mut pkt[HEADER_LEN..]);
+            if !sock.v6 {
+                pkt[2..4].fill(0);
+                let sum = checksum(&pkt);
+                pkt[2..4].copy_from_slice(&sum.to_be_bytes());
+            }
+        }
         sock.sock.send_to(&pkt, &dest.into()).map(|_| ())
     }
 
@@ -314,6 +431,125 @@ mod tests {
         assert_eq!((r.ident, r.seq, r.len), (5, 6, 16));
         ip[9] = 6;
         assert!(parse_echo_reply(&ip, false, true).is_none());
+    }
+
+    fn getsockopt_int(sock: &Socket, level: libc::c_int, name: libc::c_int) -> libc::c_int {
+        let mut v: libc::c_int = -1;
+        let mut len = std::mem::size_of::<libc::c_int>() as libc::socklen_t;
+        // SAFETY: v and len are valid for the call.
+        let rc = unsafe {
+            libc::getsockopt(
+                sock.as_raw_fd(),
+                level,
+                name,
+                (&mut v as *mut libc::c_int).cast(),
+                &mut len,
+            )
+        };
+        assert_eq!(rc, 0, "{}", io::Error::last_os_error());
+        v
+    }
+
+    /// The options end up on the sockets. Skipped where no ICMP socket can
+    /// be opened.
+    #[test]
+    fn options_are_set_on_the_sockets() {
+        let opts = Options {
+            payload_len: 8,
+            src: Some("127.0.0.1".parse().unwrap()),
+            ttl: Some(7),
+            tos: Some(0x10),
+            dontfrag: true,
+            random: true,
+            ..Options::default()
+        };
+        let Ok(mut t) = IcmpTransport::open(true, false, &opts) else {
+            eprintln!("skipping: no ICMP socket");
+            return;
+        };
+        let s = &t.v4.as_ref().unwrap().sock;
+        assert_eq!(s.ttl_v4().unwrap(), 7);
+        assert_eq!(s.tos_v4().unwrap(), 0x10);
+        assert_eq!(
+            getsockopt_int(s, libc::IPPROTO_IP, libc::IP_MTU_DISCOVER),
+            libc::IP_PMTUDISC_DO
+        );
+        let local = s.local_addr().unwrap().as_socket().unwrap();
+        assert_eq!(local.ip(), "127.0.0.1".parse::<IpAddr>().unwrap());
+        // Random payloads still get replies, so the checksum is right.
+        t.send("127.0.0.1".parse().unwrap(), 0, 1).unwrap();
+        let mut got = Vec::new();
+        for _ in 0..50 {
+            got.extend(t.wait(Duration::from_millis(20)).unwrap());
+            if !got.is_empty() {
+                break;
+            }
+        }
+        assert_eq!(got.len(), 1, "no reply to a random payload");
+        assert_eq!(got[0].seq, Some(1));
+    }
+
+    #[test]
+    fn options_v6() {
+        let opts = Options {
+            ttl: Some(9),
+            tos: Some(0x20),
+            dontfrag: true,
+            ..Options::default()
+        };
+        let Ok(t) = IcmpTransport::open(false, true, &opts) else {
+            eprintln!("skipping: no ICMPv6 socket");
+            return;
+        };
+        let s = &t.v6.as_ref().unwrap().sock;
+        assert_eq!(s.unicast_hops_v6().unwrap(), 9);
+        assert_eq!(s.tclass_v6().unwrap(), 0x20);
+        assert_eq!(
+            getsockopt_int(s, libc::IPPROTO_IPV6, libc::IPV6_MTU_DISCOVER),
+            libc::IPV6_PMTUDISC_DO
+        );
+    }
+
+    #[test]
+    fn option_errors_name_the_option() {
+        for (opts, want) in [
+            (
+                Options {
+                    interface: Some("nosuch0".into()),
+                    ..Options::default()
+                },
+                "cannot bind to interface nosuch0",
+            ),
+            (
+                Options {
+                    src: Some("192.0.2.77".parse().unwrap()),
+                    ..Options::default()
+                },
+                "cannot bind source address 192.0.2.77",
+            ),
+        ] {
+            match IcmpTransport::open(true, false, &opts) {
+                Ok(_) => panic!("{want}: opened"),
+                Err(e) => {
+                    let e = format!("{e:#}");
+                    // No ICMP socket at all on this host.
+                    if e.contains("ICMP") {
+                        continue;
+                    }
+                    assert!(e.contains(want), "{e}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn random_fill() {
+        let mut a = [0u8; 64];
+        fill_random(&mut a);
+        let mut b = [0u8; 64];
+        fill_random(&mut b);
+        assert_ne!(a, b);
+        fill_random(&mut []);
     }
 
     #[test]

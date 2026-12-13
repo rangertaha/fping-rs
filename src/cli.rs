@@ -94,9 +94,34 @@ pub struct Cli {
     #[arg(long, conflicts_with_all = ["ipv6", "raw"])]
     pub arp: bool,
 
-    /// Interface for ARP mode
-    #[arg(short = 'I', long, value_name = "IFACE", requires = "arp")]
+    /// Bind to this interface (in ARP mode, send ARP requests on it)
+    #[arg(short = 'I', long, visible_alias = "iface", value_name = "IFACE")]
     pub interface: Option<String>,
+
+    /// Set the source address
+    #[arg(short = 'S', long = "src", value_name = "IP", conflicts_with = "arp")]
+    pub src: Option<std::net::IpAddr>,
+
+    /// Set the IP TTL (IPv6 hop limit)
+    #[arg(short = 'H', long, value_name = "N", conflicts_with = "arp",
+          value_parser = clap::value_parser!(u8).range(1..))]
+    pub ttl: Option<u8>,
+
+    /// Set the type of service (IPv6 traffic class), decimal or 0x hex
+    #[arg(short = 'O', long, value_name = "N", conflicts_with = "arp", value_parser = parse_tos)]
+    pub tos: Option<u8>,
+
+    /// Set the Don't Fragment bit
+    #[arg(short = 'M', long, conflicts_with = "arp")]
+    pub dontfrag: bool,
+
+    /// Fill the ICMP payload with random bytes
+    #[arg(short = 'R', long, conflicts_with = "arp")]
+    pub random: bool,
+
+    /// Set the firewall mark on sent packets (needs CAP_NET_ADMIN)
+    #[arg(short = 'k', long, value_name = "MARK", conflicts_with = "arp")]
+    pub fwmark: Option<u32>,
 
     /// Use raw ICMP sockets even if unprivileged ones are allowed
     #[arg(long)]
@@ -109,6 +134,16 @@ pub struct Cli {
     /// Print the version
     #[arg(short = 'v', long, short_alias = 'V')]
     pub version: bool,
+}
+
+/// A TOS byte in decimal or 0x hex, like fping takes it.
+fn parse_tos(s: &str) -> Result<u8, String> {
+    let v = match s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
+        Some(hex) => u32::from_str_radix(hex, 16),
+        None => s.parse::<u32>(),
+    }
+    .map_err(|_| format!("'{s}' is not a number"))?;
+    u8::try_from(v).map_err(|_| format!("{s} is out of range (0-255)"))
 }
 
 impl Cli {
@@ -131,6 +166,19 @@ mod tests {
         let mut argv = vec!["fping-rs"];
         argv.extend_from_slice(args);
         Cli::try_parse_from(argv).unwrap().timeout_ms()
+    }
+
+    #[test]
+    fn tos_decimal_or_hex() {
+        assert_eq!(parse_tos("16"), Ok(16));
+        assert_eq!(parse_tos("0x10"), Ok(16));
+        assert_eq!(parse_tos("0XfF"), Ok(255));
+        assert_eq!(parse_tos("0"), Ok(0));
+        assert!(parse_tos("256").unwrap_err().contains("out of range"));
+        assert!(parse_tos("0x100").is_err());
+        assert!(parse_tos("zz").unwrap_err().contains("not a number"));
+        assert!(parse_tos("0x").is_err());
+        assert!(parse_tos("-1").is_err());
     }
 
     #[test]
