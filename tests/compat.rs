@@ -295,3 +295,212 @@ fn verbose_count() {
         .count();
     assert!((3..=5).contains(&times), "{err}");
 }
+
+/// -o adds the outage time to the count mode summary, but not to -C's.
+#[test]
+fn outage() {
+    if !icmp_ok() {
+        return;
+    }
+    let o = run(&["-o", "-q", "-c", "2", "-p", "50", "127.0.0.1"]);
+    assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+    assert_eq!(
+        shape(&errors(&o)),
+        "N : xmt/rcv/%loss = N/N/N%, outage(ms) = N, min/avg/max = N/N/N\n"
+    );
+    assert!(errors(&o).contains(", outage(ms) = 0, "), "{}", stderr(&o));
+
+    let o = run(&["--outage", "-q", "-C", "2", "-p", "50", "127.0.0.1"]);
+    assert_eq!(shape(&errors(&o)), "N : N N\n");
+
+    // Nothing to add in the default mode.
+    let o = run(&["-o", "-r", "0", "127.0.0.1"]);
+    assert_eq!(stdout(&o), "127.0.0.1 is alive\n");
+    assert_eq!(errors(&o), "");
+}
+
+/// -D puts a Unix timestamp in front of the per-ping lines only.
+#[test]
+fn timestamps() {
+    if !icmp_ok() {
+        return;
+    }
+    let o = run(&["-D", "-c", "2", "-p", "50", "127.0.0.1"]);
+    assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+    let out = stdout(&o);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs_f64();
+    for (i, l) in out.lines().enumerate() {
+        let (stamp, rest) = l.split_once("] ").expect(l);
+        let stamp = stamp.strip_prefix('[').expect(l);
+        assert_eq!(stamp.split('.').nth(1).map(str::len), Some(5), "{l}");
+        let t: f64 = stamp.parse().expect(l);
+        assert!((now - t).abs() < 60.0, "{l}");
+        assert!(
+            rest.starts_with(&format!("127.0.0.1 : [{i}], 64 bytes, ")),
+            "{l}"
+        );
+    }
+    assert_eq!(out.lines().count(), 2);
+    assert_eq!(
+        shape(&errors(&o)),
+        "\nN : xmt/rcv/%loss = N/N/N%, min/avg/max = N/N/N\n"
+    );
+
+    let o = run(&["--timestamp", "-r", "0", "127.0.0.1"]);
+    assert_eq!(stdout(&o), "127.0.0.1 is alive\n");
+}
+
+/// -Q is -q plus the interim counts, every SECS seconds, in count and
+/// loop modes.
+#[test]
+fn interval_summaries() {
+    if !icmp_ok() {
+        return;
+    }
+    let o = run(&["-Q", "0.25", "-c", "6", "-p", "100", "127.0.0.1"]);
+    assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+    assert_eq!(stdout(&o), "");
+    let err = errors(&o);
+    let lines: Vec<&str> = err.lines().collect();
+    let reports = lines.iter().filter(|l| l.starts_with('[')).count();
+    assert!((1..=3).contains(&reports), "{err}");
+    for l in &lines {
+        let s = shape(l);
+        assert!(
+            s == "[N:N:N]" || s == "N : xmt/rcv/%loss = N/N/N%, min/avg/max = N/N/N",
+            "{err}"
+        );
+    }
+    assert!(lines[0].starts_with('['), "{err}");
+    assert!(
+        lines.last().unwrap().contains("xmt/rcv/%loss = 6/6/0%"),
+        "{err}"
+    );
+
+    // -Q 0 and the default mode: just quiet.
+    for args in [&["-Q", "0", "-c", "2", "-p", "50"][..], &["--squiet", "1"]] {
+        let o = run(&[args, &["127.0.0.1", "nohost.invalid"]].concat());
+        assert_eq!(stdout(&o), "", "{args:?}");
+        assert!(!errors(&o).contains('['), "{args:?}: {}", stderr(&o));
+        assert!(!errors(&o).contains("nohost"), "{args:?}: {}", stderr(&o));
+    }
+
+    for bad in ["x", "-1", "nan", "inf"] {
+        let o = run(&["-Q", bad, "127.0.0.1"]);
+        assert_eq!(o.status.code(), Some(3), "{bad}: {}", stderr(&o));
+    }
+}
+
+/// -N with -Q prints the interim counts as netdata charts on stdout.
+#[test]
+fn netdata() {
+    if !icmp_ok() {
+        return;
+    }
+    let o = run(&["-N", "-Q", "0.2", "-c", "5", "-p", "100", "127.0.0.1"]);
+    assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+    let out = stdout(&o);
+    let head: Vec<&str> = out.lines().take(23).collect();
+    let want = [
+        "CHART fping.127_0_0_1_packets '' 'FPing Packets for host 127.0.0.1' packets '127.0.0.1' fping.packets line 110020 0",
+        "DIMENSION xmt sent absolute 1 1",
+        "DIMENSION rcv received absolute 1 1",
+        "BEGIN fping.127_0_0_1_packets",
+        "SET xmt = N",
+        "SET rcv = N",
+        "END",
+        "CHART fping.127_0_0_1_quality '' 'FPing Quality for host 127.0.0.1' percentage '127.0.0.1' fping.quality area 110010 0",
+        "DIMENSION returned '' absolute 1 1",
+        "BEGIN fping.127_0_0_1_quality",
+        "SET returned = 100",
+        "END",
+        "CHART fping.127_0_0_1_latency '' 'FPing Latency for host 127.0.0.1' ms '127.0.0.1' fping.latency area 110000 0",
+        "DIMENSION min minimum absolute 1 1000000",
+        "DIMENSION max maximum absolute 1 1000000",
+        "DIMENSION avg average absolute 1 1000000",
+        "BEGIN fping.127_0_0_1_latency",
+        "SET min = N",
+        "SET avg = N",
+        "SET max = N",
+        "END",
+        "BEGIN fping.127_0_0_1_packets",
+        "SET xmt = N",
+    ];
+    for (got, want) in head.iter().zip(want) {
+        if want.ends_with("= N") {
+            assert_eq!(shape(got), want, "{out}");
+        } else {
+            assert_eq!(*got, want, "{out}");
+        }
+    }
+    assert_eq!(head.len(), want.len(), "{out}");
+    // The charts are defined once.
+    assert_eq!(out.matches("CHART ").count(), 3, "{out}");
+    assert_eq!(
+        shape(&errors(&o)),
+        "N : xmt/rcv/%loss = N/N/N%, min/avg/max = N/N/N\n"
+    );
+
+    // Without -Q, -N changes nothing, as in fping.
+    let o = run(&["-N", "-c", "1", "127.0.0.1"]);
+    assert!(
+        stdout(&o).starts_with("127.0.0.1 : [0], 64 bytes"),
+        "{}",
+        stdout(&o)
+    );
+}
+
+/// -x reports whether at least N targets are alive and sets the exit code.
+#[test]
+fn reachable_threshold() {
+    if !icmp_ok() {
+        return;
+    }
+    let cases: [(&[&str], i32, &str); 5] = [
+        (
+            &["-x", "1", "127.0.0.1", "127.0.0.2"],
+            0,
+            "Enough hosts reachable (required: 1, reachable: 2)\n",
+        ),
+        (
+            &["--reachable", "3", "127.0.0.1", "127.0.0.2"],
+            1,
+            "Not enough hosts reachable (required: 3, reachable: 2)\n",
+        ),
+        (
+            &["-x", "1", "-a", "127.0.0.1"],
+            0,
+            "127.0.0.1\nEnough hosts reachable (required: 1, reachable: 1)\n",
+        ),
+        (
+            &["-x", "1", "127.0.0.1", "nohost.invalid"],
+            0,
+            "Enough hosts reachable (required: 1, reachable: 1)\n",
+        ),
+        (
+            &["-x", "1", "-c", "2", "-p", "50", "127.0.0.1"],
+            0,
+            "Enough hosts reachable (required: 1, reachable: 1)\n",
+        ),
+    ];
+    for (args, code, want) in cases {
+        let o = run(&[args, &["-r", "0"]].concat());
+        assert_eq!(o.status.code(), Some(code), "{args:?}: {}", stderr(&o));
+        assert_eq!(stdout(&o), want, "{args:?}");
+    }
+    // The resolver error is still shown, and the count mode summary has no
+    // blank line in front since there were no per-ping lines.
+    let o = run(&["-x", "1", "-r", "0", "127.0.0.1", "nohost.invalid"]);
+    assert!(errors(&o).starts_with("nohost.invalid: "), "{}", stderr(&o));
+    let o = run(&["-x", "1", "-c", "1", "127.0.0.1"]);
+    assert_eq!(
+        shape(&errors(&o)),
+        "N : xmt/rcv/%loss = N/N/N%, min/avg/max = N/N/N\n"
+    );
+
+    let o = run(&["-x", "0", "127.0.0.1"]);
+    assert_eq!(o.status.code(), Some(3), "{}", stderr(&o));
+}

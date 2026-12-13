@@ -177,7 +177,7 @@ fn run(cli: Cli) -> Result<u8> {
                 hosts.push(Host::new(name, addr, scope));
             }
             Err(e) => {
-                if !cli.json && !cli.quiet {
+                if !cli.json && !cli.quiet() {
                     errln!("{}: {e}", t.name);
                 }
                 unknown.push((t.name, e));
@@ -188,6 +188,7 @@ fn run(cli: Cli) -> Result<u8> {
     let cfg = Config {
         count: cli.pings(),
         record_pings: cli.vcount.is_some(),
+        report_every: cli.report_every(),
         period: Duration::from_millis(cli.period),
         timeout: Duration::from_millis(cli.timeout_ms()),
         retries: cli.retries,
@@ -279,7 +280,7 @@ fn run(cli: Cli) -> Result<u8> {
                 if cli.vcount.is_some() {
                     errln!("{}", output::vcount_summary(&h.name, width, h));
                 } else {
-                    errln!("{}", output::host_summary(&h.name, width, h));
+                    errln!("{}", output::host_summary(&h.name, width, h, outage(&cli)));
                 }
             }
         }
@@ -287,6 +288,19 @@ fn run(cli: Cli) -> Result<u8> {
             let probe = if cli.arp { "ARP" } else { "ICMP Echo" };
             errln!("\n{}", output::stats(&counts, &totals, probe));
         }
+    }
+
+    if let Some(n) = cli.reachable {
+        let enough = counts.alive >= n as usize;
+        if !cli.json {
+            let not = if enough { "Enough" } else { "Not enough" };
+            out!(
+                "{not} hosts reachable (required: {n}, reachable: {})",
+                counts.alive
+            );
+        }
+        // Like fping, this decides the exit code on its own.
+        return Ok(if enough { 0 } else { 1 });
     }
 
     Ok(if counts.unknown > 0 {
@@ -348,9 +362,30 @@ fn strip_os_error(msg: &str) -> &str {
     }
 }
 
-/// Count mode prints a line per reply or timeout unless -q, -a or -u is given, like fping.
+/// -q, -Q and -x hide the per-target lines in the default mode, apart
+/// from the -a and -u lists.
+fn hide_results(cli: &Cli) -> bool {
+    cli.quiet() || cli.reachable.is_some()
+}
+
+/// Count mode prints a line per reply or timeout unless -q, -Q, -x, -a or
+/// -u is given, like fping.
 fn per_ping_lines(cli: &Cli) -> bool {
-    !cli.quiet && !cli.alive && !cli.unreachable
+    !hide_results(cli) && !cli.alive && !cli.unreachable
+}
+
+/// The period to work out -o's outage time with, if -o is given.
+fn outage(cli: &Cli) -> Option<u64> {
+    cli.outage.then_some(cli.period)
+}
+
+/// -D's timestamp in front of a per-ping line.
+fn stamp(cli: &Cli) -> String {
+    if cli.timestamp {
+        output::timestamp(std::time::SystemTime::now()) + " "
+    } else {
+        String::new()
+    }
 }
 
 fn name_width(hosts: &[Host]) -> usize {
@@ -365,6 +400,7 @@ fn probe<T: Transport>(
 ) -> Result<engine::Totals> {
     let width = name_width(hosts);
     let text = !cli.json;
+    let mut first_report = true;
     signals::install().context("catching signals")?;
     let totals = engine::run(
         t,
@@ -377,23 +413,28 @@ fn probe<T: Transport>(
             }
             match ev {
                 // -q hides the "is alive" lines but not the -a list, like fping.
-                Event::Alive { rtt } if !cli.unreachable && (cli.alive || !cli.quiet) => {
+                Event::Alive { rtt } if !cli.unreachable && (cli.alive || !hide_results(cli)) => {
                     let rtt = cli.elapsed.then_some(rtt);
                     let bare = cli.alive;
                     out!("{}", output::alive_line(&h.name, bare, h.mac.as_ref(), rtt));
                 }
                 Event::Unreachable if cli.unreachable => out!("{}", h.name),
-                Event::Unreachable if !cli.alive && !cli.quiet => {
+                Event::Unreachable if !cli.alive && !hide_results(cli) => {
                     out!("{}", output::unreachable_line(&h.name));
                 }
                 Event::Reply { ping, bytes, rtt } if per_ping_lines(cli) => {
                     out!(
-                        "{}",
+                        "{}{}",
+                        stamp(cli),
                         output::reply_line(&h.name, width, ping, bytes, rtt, h)
                     );
                 }
                 Event::Timeout { ping } if per_ping_lines(cli) => {
-                    out!("{}", output::timeout_line(&h.name, width, ping, h));
+                    out!(
+                        "{}{}",
+                        stamp(cli),
+                        output::timeout_line(&h.name, width, ping, h)
+                    );
                 }
                 // Like fping, only the default output mode shows send errors.
                 Event::SendError { error } if per_ping_lines(cli) && cli.pings().is_none() => {
@@ -407,13 +448,27 @@ fn probe<T: Transport>(
             }
         },
         |hosts| {
-            // SIGQUIT: counts since the last one, like fping.
+            // SIGQUIT or -Q: counts since the last report, like fping.
+            if text && cli.netdata && cli.squiet.is_some() {
+                let every = cli.squiet.unwrap_or(0.0) as u64;
+                for h in hosts {
+                    out!(
+                        "{}",
+                        output::netdata(&h.name, &h.split, first_report, every)
+                    );
+                }
+                first_report = false;
+                return;
+            }
             if text && per_ping_lines(cli) {
                 errln!("");
             }
             errln!("[{}]", output::clock(output::now()));
             for h in hosts {
-                errln!("{}", output::split_summary(&h.name, width, &h.split));
+                errln!(
+                    "{}",
+                    output::split_summary(&h.name, width, &h.split, outage(cli))
+                );
             }
         },
     );

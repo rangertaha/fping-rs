@@ -82,6 +82,26 @@ pub struct Cli {
     #[arg(short = 'q', long)]
     pub quiet: bool,
 
+    /// Like -q, and print the interim counts every SECS seconds in count and loop modes
+    #[arg(short = 'Q', long, value_name = "SECS", value_parser = parse_secs)]
+    pub squiet: Option<f64>,
+
+    /// With -Q, print the interim counts on stdout in netdata's format
+    #[arg(short = 'N', long)]
+    pub netdata: bool,
+
+    /// Show the outage time (lost pings times the -p period) in the summaries
+    #[arg(short = 'o', long)]
+    pub outage: bool,
+
+    /// Print a Unix timestamp before each per-ping line
+    #[arg(short = 'D', long)]
+    pub timestamp: bool,
+
+    /// Say whether at least N targets are alive, and exit 0 if so, 1 if not
+    #[arg(short = 'x', long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..))]
+    pub reachable: Option<u32>,
+
     /// Show addresses instead of the names given
     #[arg(short = 'A', long)]
     pub addr: bool,
@@ -154,7 +174,29 @@ fn parse_tos(s: &str) -> Result<u8, String> {
     u8::try_from(v).map_err(|_| format!("{s} is out of range (0-255)"))
 }
 
+/// Seconds for -Q: a number from 0 up to about 136 years.
+fn parse_secs(s: &str) -> Result<f64, String> {
+    match s.parse::<f64>() {
+        Ok(v) if (0.0..=u32::MAX as f64).contains(&v) => Ok(v),
+        _ => Err(format!("'{s}' is not a number of seconds")),
+    }
+}
+
 impl Cli {
+    /// -q, or -Q which implies it: no per-target or per-ping lines and no
+    /// resolver errors.
+    pub fn quiet(&self) -> bool {
+        self.quiet || self.squiet.is_some()
+    }
+
+    /// How often -Q prints the interim counts. Only in count and loop
+    /// modes, like fping, and never for -Q 0.
+    pub fn report_every(&self) -> Option<std::time::Duration> {
+        self.squiet
+            .filter(|s| *s > 0.0 && self.pings().is_some())
+            .map(std::time::Duration::from_secs_f64)
+    }
+
     /// Pings per target in count mode (-c, -C), or as good as forever with
     /// -l. None in the default mode, which stops at the first reply.
     pub fn pings(&self) -> Option<u32> {
@@ -184,6 +226,25 @@ mod tests {
         let mut argv = vec!["fping-rs"];
         argv.extend_from_slice(args);
         Cli::try_parse_from(argv).unwrap().timeout_ms()
+    }
+
+    #[test]
+    fn interim_reports() {
+        let every = |args: &[&str]| {
+            let mut argv = vec!["fping-rs"];
+            argv.extend_from_slice(args);
+            Cli::try_parse_from(argv).unwrap().report_every()
+        };
+        let ms = std::time::Duration::from_millis;
+        assert_eq!(every(&["-Q", "2", "-c", "3", "x"]), Some(ms(2000)));
+        assert_eq!(every(&["-Q", "0.5", "-l", "x"]), Some(ms(500)));
+        assert_eq!(every(&["-Q", "0", "-l", "x"]), None);
+        assert_eq!(every(&["-Q", "2", "x"]), None);
+        assert_eq!(every(&["-c", "2", "x"]), None);
+        assert!(parse_secs("-1").is_err());
+        assert!(parse_secs("NaN").is_err());
+        assert!(parse_secs("1e10").is_err());
+        assert_eq!(parse_secs("1e3"), Ok(1000.0));
     }
 
     #[test]

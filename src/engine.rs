@@ -77,6 +77,8 @@ pub struct Config {
     pub interval: Duration,
     /// Keep each ping's round trip time in `Host::rtts` (for -C).
     pub record_pings: bool,
+    /// Call `on_snapshot` this often (for -Q), as SIGQUIT does.
+    pub report_every: Option<Duration>,
 }
 
 #[derive(Debug, Clone)]
@@ -268,6 +270,7 @@ pub fn run<T: Transport>(
     let mut next_seq: u16 = 0;
     let mut last_send: Option<Instant> = None;
     let mut remaining = hosts.len();
+    let mut next_report = cfg.report_every.map(|every| start + every);
 
     for (i, h) in hosts.iter_mut().enumerate() {
         h.next_send = Some(start);
@@ -277,7 +280,15 @@ pub fn run<T: Transport>(
     }
 
     while remaining > 0 {
-        if signals.take_snapshot() {
+        let report_due = match (next_report, cfg.report_every) {
+            (Some(at), Some(every)) if Instant::now() >= at => {
+                next_report = Some(at + every);
+                true
+            }
+            _ => false,
+        };
+        // Both, if a SIGQUIT comes along at the same time, make one report.
+        if signals.take_snapshot() | report_due {
             on_snapshot(hosts);
             for h in hosts.iter_mut() {
                 h.split = Split::default();
@@ -441,6 +452,9 @@ pub fn run<T: Transport>(
         // Sleep until the next send or deadline, unless replies arrive first.
         let now = Instant::now();
         let mut wake = deadlines.peek().map(|r| r.0.0);
+        if let Some(at) = next_report {
+            wake = Some(wake.map_or(at, |w| w.min(at)));
+        }
         if let Some(&Reverse((at, _))) = sends.peek().filter(|_| !seqs_full) {
             let at = match last_send {
                 Some(l) => at.max(l + cfg.interval),
@@ -594,6 +608,7 @@ mod tests {
             backoff: 1.5,
             interval: Duration::from_millis(1),
             record_pings: false,
+            report_every: None,
         }
     }
 
@@ -1017,6 +1032,36 @@ mod tests {
     /// A snapshot shows the counts since the last one, which then start over.
     /// Like fping, pings still waiting for a reply are left out.
     #[test]
+    fn periodic_reports() {
+        let mut fake = Fake::new(&["10.0.0.1"]);
+        let mut hs = hosts(&["10.0.0.1"]);
+        let mut c = cfg(Some(6));
+        c.period = Duration::from_millis(30);
+        c.report_every = Some(Duration::from_millis(50));
+        let mut reports = Vec::new();
+        let start = Instant::now();
+        run(
+            &mut fake,
+            &mut hs,
+            &c,
+            &Signals::new(),
+            |_, _| {},
+            |hs| reports.push((start.elapsed(), hs[0].split.sent)),
+        )
+        .unwrap();
+        // About 150 ms of pinging: reports near 50 and 100 ms, maybe 150.
+        assert!((2..=3).contains(&reports.len()), "{reports:?}");
+        assert!(reports[0].0 >= Duration::from_millis(50), "{reports:?}");
+        assert!(reports[1].0 >= Duration::from_millis(100), "{reports:?}");
+        // Each report counts only the pings since the one before.
+        let total: u32 = reports.iter().map(|r| r.1).sum();
+        assert!(
+            total <= 6 && reports.iter().all(|r| r.1 <= 3),
+            "{reports:?}"
+        );
+    }
+
+    #[test]
     fn snapshot_shows_counts_since_the_last_one() {
         let signals = Signals::new();
         let mut t = Signaller {
@@ -1213,6 +1258,7 @@ mod tests {
                 backoff: 1.0,
                 interval: Duration::ZERO,
                 record_pings: false,
+                report_every: None,
             }
         }
 
@@ -1282,6 +1328,7 @@ mod tests {
                     backoff,
                     interval: Duration::from_millis(interval),
                     record_pings: false,
+                    report_every: None,
                 };
                 let (totals, _) = collect(&mut fake, &mut hs, &c);
                 prop_assert_eq!((totals.sent, totals.received), (1, 1));

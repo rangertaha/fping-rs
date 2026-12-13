@@ -75,13 +75,22 @@ pub fn timeout_line(name: &str, width: usize, ping: u32, h: &Host) -> String {
     )
 }
 
-pub fn host_summary(name: &str, width: usize, h: &Host) -> String {
+/// Outage time as -o shows it: pings without a reply times the period.
+pub fn outage_ms(sent: u32, received: u32, period_ms: u64) -> u64 {
+    u64::from(sent.saturating_sub(received)).saturating_mul(period_ms)
+}
+
+/// With `period_ms` (-o) the outage time is shown too.
+pub fn host_summary(name: &str, width: usize, h: &Host, period_ms: Option<u64>) -> String {
     let mut s = format!(
         "{name:<width$} : xmt/rcv/%loss = {}/{}/{}%",
         h.sent,
         h.received,
         h.loss_pct()
     );
+    if let Some(p) = period_ms {
+        s += &format!(", outage(ms) = {}", outage_ms(h.sent, h.received, p));
+    }
     if let (Some(min), Some(avg), Some(max)) = (h.min, h.avg(), h.max) {
         s += &format!(", min/avg/max = {}/{}/{}", ms(min), ms(avg), ms(max));
     }
@@ -102,17 +111,82 @@ pub fn vcount_summary(name: &str, width: usize, h: &Host) -> String {
 }
 
 /// A host's line in the interim report SIGQUIT prints, as fping prints it.
-pub fn split_summary(name: &str, width: usize, s: &Split) -> String {
+pub fn split_summary(name: &str, width: usize, s: &Split, period_ms: Option<u64>) -> String {
     let lost = s.sent - s.received.min(s.sent);
     let pct = (lost as u64 * 100).checked_div(s.sent as u64).unwrap_or(0);
     let mut line = format!(
         "{name:<width$} : xmt/rcv/%loss = {}/{}/{pct}%",
         s.sent, s.received
     );
+    if let Some(p) = period_ms {
+        line += &format!(", outage(ms) = {}", outage_ms(s.sent, s.received, p));
+    }
     if let (Some(min), Some(avg), Some(max)) = (s.min, s.avg(), s.max) {
         line += &format!(", min/avg/max = {}/{}/{}", ms(min), ms(avg), ms(max));
     }
     line
+}
+
+/// The `[1797131350.94072]` stamp -D puts in front of per-ping lines.
+pub fn timestamp(t: std::time::SystemTime) -> String {
+    let secs = t
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0.0, |d| d.as_secs_f64());
+    format!("[{secs:.5}]")
+}
+
+/// A host's interim counts as netdata charts, the way fping's -N prints
+/// them. The charts are defined on the first report only.
+pub fn netdata(name: &str, s: &Split, first: bool, every_secs: u64) -> String {
+    let id: String = name
+        .chars()
+        .map(|c| if c == '.' || c == ':' { '_' } else { c })
+        .collect();
+    let mut out = String::new();
+    let mut line = |l: String| {
+        out += &l;
+        out.push('\n');
+    };
+    if first {
+        line(format!(
+            "CHART fping.{id}_packets '' 'FPing Packets for host {name}' packets '{name}' fping.packets line 110020 {every_secs}"
+        ));
+        line("DIMENSION xmt sent absolute 1 1".into());
+        line("DIMENSION rcv received absolute 1 1".into());
+    }
+    line(format!("BEGIN fping.{id}_packets"));
+    line(format!("SET xmt = {}", s.sent));
+    line(format!("SET rcv = {}", s.received));
+    line("END".into());
+    if first {
+        line(format!(
+            "CHART fping.{id}_quality '' 'FPing Quality for host {name}' percentage '{name}' fping.quality area 110010 {every_secs}"
+        ));
+        line("DIMENSION returned '' absolute 1 1".into());
+    }
+    let returned = (u64::from(s.received) * 100)
+        .checked_div(u64::from(s.sent))
+        .unwrap_or(0);
+    line(format!("BEGIN fping.{id}_quality"));
+    line(format!("SET returned = {returned}"));
+    line("END".into());
+    if first {
+        line(format!(
+            "CHART fping.{id}_latency '' 'FPing Latency for host {name}' ms '{name}' fping.latency area 110000 {every_secs}"
+        ));
+        line("DIMENSION min minimum absolute 1 1000000".into());
+        line("DIMENSION max maximum absolute 1 1000000".into());
+        line("DIMENSION avg average absolute 1 1000000".into());
+    }
+    line(format!("BEGIN fping.{id}_latency"));
+    if let (Some(min), Some(avg), Some(max)) = (s.min, s.avg(), s.max) {
+        line(format!("SET min = {}", min.as_nanos()));
+        line(format!("SET avg = {}", avg.as_nanos()));
+        line(format!("SET max = {}", max.as_nanos()));
+    }
+    line("END".into());
+    out.pop();
+    out
 }
 
 /// Seconds since the epoch.
@@ -249,16 +323,87 @@ mod tests {
     fn split_lines_like_fping() {
         let us = Duration::from_micros;
         let mut s = Split::default();
-        assert_eq!(split_summary("a", 3, &s), "a   : xmt/rcv/%loss = 0/0/0%");
+        assert_eq!(
+            split_summary("a", 3, &s, None),
+            "a   : xmt/rcv/%loss = 0/0/0%"
+        );
         s.sent = 3;
-        assert_eq!(split_summary("a", 1, &s), "a : xmt/rcv/%loss = 3/0/100%");
+        assert_eq!(
+            split_summary("a", 1, &s, None),
+            "a : xmt/rcv/%loss = 3/0/100%"
+        );
         s.received = 2;
         s.min = Some(us(20));
         s.max = Some(us(60));
         s.sum = us(80);
         assert_eq!(
-            split_summary("a", 1, &s),
+            split_summary("a", 1, &s, None),
             "a : xmt/rcv/%loss = 3/2/33%, min/avg/max = 0.020/0.040/0.060"
+        );
+    }
+
+    #[test]
+    fn outage_lines_like_fping() {
+        let h = host();
+        assert_eq!(
+            host_summary("localhost", 9, &h, Some(300)),
+            "localhost : xmt/rcv/%loss = 4/3/25%, outage(ms) = 300, min/avg/max = 0.020/0.040/0.060"
+        );
+        let dead = Host::new("x".into(), "127.0.0.2".parse().unwrap(), 0);
+        assert_eq!(
+            host_summary("x", 1, &dead, Some(1000)),
+            "x : xmt/rcv/%loss = 0/0/0%, outage(ms) = 0"
+        );
+        let s = Split {
+            sent: 3,
+            ..Split::default()
+        };
+        assert_eq!(
+            split_summary("a", 1, &s, Some(300)),
+            "a : xmt/rcv/%loss = 3/0/100%, outage(ms) = 900"
+        );
+        assert_eq!(outage_ms(u32::MAX, 0, u64::MAX), u64::MAX);
+        assert_eq!(outage_ms(1, 2, 100), 0);
+    }
+
+    #[test]
+    fn timestamps_have_five_decimals() {
+        let t = std::time::UNIX_EPOCH + Duration::from_micros(1_797_131_350_940_720);
+        assert_eq!(timestamp(t), "[1797131350.94072]");
+        assert_eq!(timestamp(std::time::UNIX_EPOCH), "[0.00000]");
+    }
+
+    #[test]
+    fn netdata_like_fping() {
+        let us = Duration::from_micros;
+        let s = Split {
+            sent: 40,
+            received: 7,
+            min: Some(us(33)),
+            max: Some(us(58)),
+            sum: us(280),
+        };
+        let first = netdata("::1", &s, true, 1);
+        let lines: Vec<&str> = first.lines().collect();
+        assert_eq!(lines.len(), 21);
+        assert_eq!(
+            lines[0],
+            "CHART fping.__1_packets '' 'FPing Packets for host ::1' packets '::1' fping.packets line 110020 1"
+        );
+        assert_eq!(lines[4], "SET xmt = 40");
+        // 7 of 40 is 17.5%, which fping cuts down to 17.
+        assert_eq!(lines[10], "SET returned = 17");
+        assert_eq!(lines[17], "SET min = 33000");
+        assert_eq!(lines[18], "SET avg = 40000");
+        assert_eq!(lines[19], "SET max = 58000");
+        assert_eq!(lines[20], "END");
+
+        let later = netdata("10.0.0.1", &Split::default(), false, 2);
+        assert_eq!(
+            later,
+            "BEGIN fping.10_0_0_1_packets\nSET xmt = 0\nSET rcv = 0\nEND\n\
+             BEGIN fping.10_0_0_1_quality\nSET returned = 0\nEND\n\
+             BEGIN fping.10_0_0_1_latency\nEND"
         );
     }
 
@@ -301,11 +446,14 @@ mod tests {
             "localhost  : [2], 64 bytes, 0.030 ms (0.040 avg, 25% loss)"
         );
         assert_eq!(
-            host_summary("localhost", 9, &h),
+            host_summary("localhost", 9, &h, None),
             "localhost : xmt/rcv/%loss = 4/3/25%, min/avg/max = 0.020/0.040/0.060"
         );
         let dead = Host::new("x".into(), "127.0.0.2".parse().unwrap(), 0);
-        assert_eq!(host_summary("x", 1, &dead), "x : xmt/rcv/%loss = 0/0/0%");
+        assert_eq!(
+            host_summary("x", 1, &dead, None),
+            "x : xmt/rcv/%loss = 0/0/0%"
+        );
     }
 
     /// With -t longer than -p a later ping can be in flight when a reply
@@ -517,7 +665,7 @@ mod props {
             prop_assert_eq!(v["sent"].as_u64().unwrap(), sent as u64);
             prop_assert_eq!(v["received"].as_u64().unwrap(), rtts.len() as u64);
 
-            let summary = host_summary("h", 1, &h);
+            let summary = host_summary("h", 1, &h, None);
             let tail = format!(
                 "xmt/rcv/%loss = {}/{}/{}%, min/avg/max = {}/{}/{}",
                 sent, rtts.len(), h.loss_pct(), ms(h.min.unwrap()), ms(h.avg().unwrap()), ms(h.max.unwrap())
@@ -557,7 +705,7 @@ mod props {
                 for line in [
                     reply_line(n, width, ping, bytes, rtt, &h),
                     timeout_line(n, width, ping, &h),
-                    host_summary(n, width, &h),
+                    host_summary(n, width, &h, None),
                 ] {
                     prop_assert_eq!(line.find(" : "), Some(width), "{}", line);
                     prop_assert!(line.starts_with(n.as_str()));
