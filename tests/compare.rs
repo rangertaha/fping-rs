@@ -4,10 +4,18 @@
 use std::os::unix::fs::PermissionsExt;
 use std::process::Command;
 
+/// Whether fping is on PATH. It is only ever run inside a namespace.
+fn have_fping() -> bool {
+    Command::new("sh")
+        .args(["-c", "command -v fping"])
+        .output()
+        .is_ok_and(|o| o.status.success())
+}
+
 #[test]
 #[ignore = "needs fping and unprivileged user namespaces; run with --ignored"]
 fn matches_fping() {
-    if Command::new("fping").arg("-v").output().is_err() {
+    if !have_fping() {
         eprintln!("skipping: fping is not installed");
         return;
     }
@@ -45,7 +53,7 @@ fn compare_script_counts_every_case() {
     std::fs::remove_dir_all(&dir).unwrap();
     let out = String::from_utf8_lossy(&o.stdout);
     assert!(
-        out.contains("same: 0, known differences: 2, unexpected differences: 20"),
+        out.contains("same: 0, known differences: 15, unexpected differences: 74"),
         "{out}"
     );
     assert_eq!(o.status.code(), Some(1), "{out}");
@@ -91,7 +99,7 @@ mod generated {
     }
 
     fn fping_ok() -> bool {
-        let ok = Command::new("fping").arg("-v").output().is_ok()
+        let ok = super::have_fping()
             && Command::new("unshare")
                 .args(["-rn", "true"])
                 .status()
@@ -143,6 +151,25 @@ mod generated {
             let args = format!("-q -c 1 {}", names.join(" "));
             let [a, r] = both(&args);
             prop_assert_eq!(a, r, "{}", args);
+        }
+
+        /// The same for -C's summary, with the times masked.
+        #[test]
+        #[ignore = "needs fping and unprivileged user namespaces; run with --ignored"]
+        fn vcount_columns_match_fping(
+            hosts in prop::collection::vec((any::<u8>(), any::<u8>(), 1u8..255), 1..4),
+            count in 1u32..3,
+        ) {
+            if !fping_ok() {
+                return Ok(());
+            }
+            let names: Vec<String> = hosts.iter().map(|(b, c, d)| format!("127.{b}.{c}.{d}")).collect();
+            let args = format!("-q -p 20 -C {count} {}", names.join(" "));
+            let [a, r] = both(&args);
+            let times = |s: &str| -> String {
+                s.split(' ').map(|w| if w.contains('.') && !w.starts_with("127.") { "X" } else { w }).collect::<Vec<_>>().join(" ")
+            };
+            prop_assert_eq!((a.0, times(&a.2)), (r.0, times(&r.2)), "{}", args);
         }
     }
 }
