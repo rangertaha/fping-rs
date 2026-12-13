@@ -189,3 +189,109 @@ fn fwmark() {
         c => panic!("exit {c:?}: {}", stderr(&o)),
     }
 }
+
+/// Starts the binary, waits, sends SIGINT and returns what it printed.
+fn interrupted(args: &[&str], after_ms: u64) -> Output {
+    let child = Command::new(BIN)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(after_ms));
+    // SAFETY: the pid is our own child, still running.
+    unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGINT) };
+    child.wait_with_output().unwrap()
+}
+
+/// Lines with every number replaced by N.
+fn shape(s: &str) -> String {
+    let mut res = String::new();
+    let mut in_num = false;
+    for c in s.chars() {
+        if c.is_ascii_digit() || (in_num && c == '.') {
+            if !in_num {
+                res.push('N');
+                in_num = true;
+            }
+        } else {
+            in_num = false;
+            res.push(c);
+        }
+    }
+    res
+}
+
+/// -l pings until interrupted, then prints the summary like count mode.
+#[test]
+fn loop_mode() {
+    if !icmp_ok() {
+        return;
+    }
+    let o = interrupted(&["-l", "-p", "100", "127.0.0.1"], 450);
+    assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+    let out = stdout(&o);
+    let lines: Vec<&str> = out.lines().collect();
+    assert!(lines.len() >= 3, "{out}");
+    for (i, l) in lines.iter().enumerate() {
+        assert!(
+            l.starts_with(&format!("127.0.0.1 : [{i}], 64 bytes, ")),
+            "{l}"
+        );
+    }
+    assert_eq!(
+        shape(&errors(&o)),
+        "\nN : xmt/rcv/%loss = N/N/N%, min/avg/max = N/N/N\n"
+    );
+
+    let o = interrupted(&["--loop", "-q", "-p", "100", "127.0.0.1"], 250);
+    assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+    assert_eq!(stdout(&o), "");
+    assert_eq!(
+        shape(&errors(&o)),
+        "N : xmt/rcv/%loss = N/N/N%, min/avg/max = N/N/N\n"
+    );
+}
+
+#[test]
+fn loop_conflicts_with_count() {
+    for args in [&["-l", "-c", "2"][..], &["-l", "-C", "2"]] {
+        let o = run(&[args, &["127.0.0.1"]].concat());
+        assert_eq!(o.status.code(), Some(3), "{args:?}: {}", stderr(&o));
+    }
+}
+
+/// -C prints the per-ping lines like -c, then each target's times in one line.
+#[test]
+fn verbose_count() {
+    if !icmp_ok() {
+        return;
+    }
+    let o = run(&["-C", "3", "-p", "50", "127.0.0.1", "127.0.0.2"]);
+    assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+    assert_eq!(stdout(&o).lines().count(), 6, "{}", stdout(&o));
+    assert_eq!(shape(&errors(&o)), "\nN : N N N\nN : N N N\n");
+
+    // -q drops the per-ping lines and the blank line; -c along with -C
+    // still gives the -C summary, like fping.
+    for args in [&["-q", "--vcount", "2"][..], &["-c", "2", "-C", "2", "-q"]] {
+        let o = run(&[args, &["-p", "50", "127.0.0.1"]].concat());
+        assert_eq!(o.status.code(), Some(0), "{args:?}: {}", stderr(&o));
+        assert_eq!(stdout(&o), "", "{args:?}");
+        assert_eq!(shape(&errors(&o)), "N : N N\n", "{args:?}");
+    }
+
+    // Interrupted, it shows the pings sent so far.
+    let o = interrupted(&["-C", "50", "-q", "-p", "100", "127.0.0.1"], 350);
+    assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+    let err = errors(&o);
+    let times = err
+        .trim_end()
+        .split(" : ")
+        .nth(1)
+        .unwrap_or("")
+        .split(' ')
+        .count();
+    assert!((3..=5).contains(&times), "{err}");
+}

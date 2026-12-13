@@ -88,6 +88,19 @@ pub fn host_summary(name: &str, width: usize, h: &Host) -> String {
     s
 }
 
+/// A host's line at the end of -C: each ping's time, or - if unanswered.
+pub fn vcount_summary(name: &str, width: usize, h: &Host) -> String {
+    let mut s = format!("{name:<width$} :");
+    for rtt in &h.rtts {
+        s.push(' ');
+        match rtt {
+            Some(d) => s += &ms(*d),
+            None => s.push('-'),
+        }
+    }
+    s
+}
+
 /// A host's line in the interim report SIGQUIT prints, as fping prints it.
 pub fn split_summary(name: &str, width: usize, s: &Split) -> String {
     let lost = s.sent - s.received.min(s.sent);
@@ -220,6 +233,16 @@ mod tests {
         assert_eq!(ms(us(40_150)), "40.1");
         assert_eq!(ms(us(120_247)), "120");
         assert_eq!(ms(us(1_100_000)), "1100");
+    }
+
+    #[test]
+    fn vcount_line_like_fping() {
+        let us = Duration::from_micros;
+        let mut h = host();
+        h.rtts = vec![Some(us(50)), None, Some(us(1460))];
+        assert_eq!(vcount_summary("a", 3, &h), "a   : 0.050 - 1.46");
+        h.rtts.clear();
+        assert_eq!(vcount_summary("a", 1, &h), "a :");
     }
 
     #[test]

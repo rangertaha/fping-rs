@@ -186,7 +186,8 @@ fn run(cli: Cli) -> Result<u8> {
     }
 
     let cfg = Config {
-        count: cli.count,
+        count: cli.pings(),
+        record_pings: cli.vcount.is_some(),
         period: Duration::from_millis(cli.period),
         timeout: Duration::from_millis(cli.timeout_ms()),
         retries: cli.retries,
@@ -268,14 +269,18 @@ fn run(cli: Cli) -> Result<u8> {
         out!("{}", serde_json::to_string_pretty(&doc)?);
     } else if !hosts.is_empty() {
         // Like fping, no summary at all when no target resolved.
-        if cli.count.is_some() {
+        if cli.pings().is_some() {
             // Like fping, -a and -u don't filter the per-target summary.
             let width = name_width(&hosts);
             if per_ping_lines(&cli) {
                 errln!("");
             }
             for h in &hosts {
-                errln!("{}", output::host_summary(&h.name, width, h));
+                if cli.vcount.is_some() {
+                    errln!("{}", output::vcount_summary(&h.name, width, h));
+                } else {
+                    errln!("{}", output::host_summary(&h.name, width, h));
+                }
             }
         }
         if cli.stats {
@@ -391,7 +396,7 @@ fn probe<T: Transport>(
                     out!("{}", output::timeout_line(&h.name, width, ping, h));
                 }
                 // Like fping, only the default output mode shows send errors.
-                Event::SendError { error } if per_ping_lines(cli) && cli.count.is_none() => {
+                Event::SendError { error } if per_ping_lines(cli) && cli.pings().is_none() => {
                     errln!(
                         "{}: error while sending ping: {}",
                         h.name,

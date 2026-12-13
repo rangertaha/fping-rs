@@ -75,6 +75,8 @@ pub struct Config {
     pub retries: u32,
     pub backoff: f64,
     pub interval: Duration,
+    /// Keep each ping's round trip time in `Host::rtts` (for -C).
+    pub record_pings: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -91,6 +93,9 @@ pub struct Host {
     pub lost: u32,
     pub mac: Option<[u8; 6]>,
     pub error: Option<String>,
+    /// Round trip time of each ping sent, None if unanswered, when
+    /// `Config::record_pings` is set.
+    pub rtts: Vec<Option<Duration>>,
     /// Counts since the last SIGQUIT snapshot.
     pub split: Split,
     done: bool,
@@ -115,6 +120,7 @@ impl Host {
             lost: 0,
             mac: None,
             error: None,
+            rtts: Vec::new(),
             split: Split::default(),
             done: false,
             next_send: None,
@@ -383,6 +389,9 @@ pub fn run<T: Transport>(
             h.sent += 1;
             totals.sent += 1;
             let ping = h.next_ping;
+            if cfg.record_pings {
+                h.rtts.push(None);
+            }
             let timeout = match cfg.count {
                 Some(count) => {
                     h.next_ping += 1;
@@ -466,6 +475,9 @@ pub fn run<T: Transport>(
             let h = &mut hosts[p.host];
             h.pending.retain(|&s| s != seq);
             h.record(rtt);
+            if let Some(slot) = h.rtts.get_mut(p.ping as usize) {
+                *slot = Some(rtt);
+            }
             if reply.mac.is_some() {
                 h.mac = reply.mac;
             }
@@ -581,6 +593,7 @@ mod tests {
             retries: 2,
             backoff: 1.5,
             interval: Duration::from_millis(1),
+            record_pings: false,
         }
     }
 
@@ -666,6 +679,24 @@ mod tests {
         assert!(hs[0].min.unwrap() <= hs[0].avg().unwrap());
         assert!(hs[0].avg().unwrap() <= hs[0].max.unwrap());
         assert_eq!(totals.sent, 6);
+    }
+
+    #[test]
+    fn count_mode_records_each_ping() {
+        let mut fake = Fake::new(&["10.0.0.1"]);
+        fake.drop_first = 1;
+        let mut hs = hosts(&["10.0.0.1"]);
+        let mut c = cfg(Some(3));
+        c.record_pings = true;
+        collect(&mut fake, &mut hs, &c);
+        assert_eq!(hs[0].rtts.len(), 3);
+        assert!(hs[0].rtts[0].is_none());
+        assert!(hs[0].rtts[1].is_some() && hs[0].rtts[2].is_some());
+
+        // Not kept unless asked for.
+        let mut hs = hosts(&["10.0.0.1"]);
+        collect(&mut Fake::new(&["10.0.0.1"]), &mut hs, &cfg(Some(3)));
+        assert!(hs[0].rtts.is_empty());
     }
 
     #[test]
@@ -1181,6 +1212,7 @@ mod tests {
                 retries,
                 backoff: 1.0,
                 interval: Duration::ZERO,
+                record_pings: false,
             }
         }
 
@@ -1249,6 +1281,7 @@ mod tests {
                     retries,
                     backoff,
                     interval: Duration::from_millis(interval),
+                    record_pings: false,
                 };
                 let (totals, _) = collect(&mut fake, &mut hs, &c);
                 prop_assert_eq!((totals.sent, totals.received), (1, 1));

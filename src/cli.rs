@@ -27,12 +27,20 @@ pub struct Cli {
     #[arg(short = 'c', long, value_parser = clap::value_parser!(u32).range(1..))]
     pub count: Option<u32>,
 
+    /// Like -c, and print each target's round trip times on one line at the end
+    #[arg(short = 'C', long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..))]
+    pub vcount: Option<u32>,
+
+    /// Loop mode: ping until interrupted, then print the summary
+    #[arg(short = 'l', long = "loop", conflicts_with_all = ["count", "vcount"])]
+    pub loop_mode: bool,
+
     /// Time between pings to the same target, in ms
     #[arg(short = 'p', long, value_name = "MS", default_value_t = 1000,
           value_parser = clap::value_parser!(u64).range(1..))]
     pub period: u64,
 
-    /// Time to wait for a reply, in ms [default: 500, or with -c the -p period up to 2000]
+    /// Time to wait for a reply, in ms [default: 500, or with -c, -C or -l the -p period up to 2000]
     #[arg(short = 't', long, value_name = "MS",
           value_parser = clap::value_parser!(u64).range(1..))]
     pub timeout: Option<u64>,
@@ -147,10 +155,20 @@ fn parse_tos(s: &str) -> Result<u8, String> {
 }
 
 impl Cli {
+    /// Pings per target in count mode (-c, -C), or as good as forever with
+    /// -l. None in the default mode, which stops at the first reply.
+    pub fn pings(&self) -> Option<u32> {
+        if self.loop_mode {
+            Some(u32::MAX)
+        } else {
+            self.vcount.or(self.count)
+        }
+    }
+
     /// The -t value, or fping's default: 500 ms, or in count mode the -p
     /// period up to 2000 ms.
     pub fn timeout_ms(&self) -> u64 {
-        match (self.timeout, self.count) {
+        match (self.timeout, self.pings()) {
             (Some(t), _) => t,
             (None, Some(_)) => self.period.min(2000),
             (None, None) => 500,
@@ -190,5 +208,8 @@ mod tests {
         assert_eq!(timeout(&["-c", "3", "-p", "5000", "127.0.0.1"]), 2000);
         assert_eq!(timeout(&["-c", "3", "-t", "700", "127.0.0.1"]), 700);
         assert_eq!(timeout(&["-t", "50", "127.0.0.1"]), 50);
+        assert_eq!(timeout(&["-l", "127.0.0.1"]), 1000);
+        assert_eq!(timeout(&["-l", "-p", "3000", "127.0.0.1"]), 2000);
+        assert_eq!(timeout(&["-C", "2", "-p", "300", "127.0.0.1"]), 300);
     }
 }
