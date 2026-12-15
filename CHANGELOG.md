@@ -24,7 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - JSON output with `--json`
 - fping style exit codes
 - Man page and bash, zsh and fish completions
-- Debian and RPM packages that set CAP_NET_RAW on install
+- Debian and RPM packages for x86_64 and aarch64 that set CAP_NET_RAW on install, with a static musl binary so they install on any glibc version
 - Capabilities are dropped as soon as the sockets are open
 - Ctrl-C prints the results and summaries so far, and SIGQUIT prints interim counts, like fping
 

@@ -42,14 +42,14 @@ ARP mode always needs CAP_NET_RAW (or root), because it uses a packet socket.
 
 ## Installation
 
-From the [Releases](https://github.com/rangertaha/fping-rs/releases) page, install the .deb or .rpm. Both run `setcap cap_net_raw+ep /usr/bin/fping-rs` after install if `setcap` is available.
+From the [Releases](https://github.com/rangertaha/fping-rs/releases) page, install the .deb or .rpm for x86_64 or aarch64. Both hold a static binary, so they install on any distribution release, and both run `setcap cap_net_raw+ep /usr/bin/fping-rs` after install if `setcap` is available.
 
 ```bash
-sudo apt install ./fping-rs_0.1.0-1_amd64.deb
-sudo dnf install ./fping-rs-0.1.0-1.x86_64.rpm
+sudo apt install ./fping-rs_0.1.0-1_amd64.deb      # or _arm64.deb
+sudo dnf install ./fping-rs-0.1.0-1.x86_64.rpm     # or .aarch64.rpm
 ```
 
-There's also a static x86_64 musl build in a tarball with the man page and completions.
+There's also a static musl tarball for each architecture with the man page and completions.
 
 With cargo:
 
