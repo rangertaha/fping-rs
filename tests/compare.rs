@@ -227,7 +227,7 @@ fn compare_script_counts_every_case() {
     std::fs::remove_dir_all(&dir).unwrap();
     let out = String::from_utf8_lossy(&o.stdout);
     assert!(
-        out.contains("same: 0, known differences: 15, unexpected differences: 76"),
+        out.contains("same: 0, known differences: 15, unexpected differences: 78"),
         "{out}"
     );
     assert_eq!(o.status.code(), Some(1), "{out}");

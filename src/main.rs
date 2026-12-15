@@ -414,9 +414,9 @@ fn hide_results(cli: &Cli) -> bool {
 }
 
 /// Count mode prints a line per reply or timeout unless -q, -Q, -x, -a or
-/// -u is given, like fping.
+/// -u is given, like fping. Loop mode ignores -a and -u, like fping.
 fn per_ping_lines(cli: &Cli) -> bool {
-    !hide_results(cli) && !cli.alive && !cli.unreachable
+    !hide_results(cli) && (cli.loop_mode || (!cli.alive && !cli.unreachable))
 }
 
 /// The period to work out -o's outage time with, if -o is given.
@@ -544,6 +544,26 @@ fn probe<T: Transport>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn per_ping_lines_like_fping() {
+        let lines = |args: &[&str]| {
+            let mut argv = vec!["fping-rs"];
+            argv.extend_from_slice(args);
+            argv.push("127.0.0.1");
+            per_ping_lines(&Cli::try_parse_from(argv).unwrap())
+        };
+        assert!(lines(&["-c", "1"]));
+        assert!(!lines(&["-c", "1", "-a"]));
+        assert!(!lines(&["-C", "1", "-u"]));
+        assert!(!lines(&["-c", "1", "-q"]));
+        assert!(lines(&["-l"]));
+        assert!(lines(&["-l", "-a"]));
+        assert!(lines(&["-l", "-u"]));
+        assert!(!lines(&["-l", "-q"]));
+        assert!(!lines(&["-l", "-x", "1"]));
+        assert!(!lines(&["-l", "-Q", "1"]));
+    }
 
     #[test]
     fn os_error_suffix_is_stripped() {
