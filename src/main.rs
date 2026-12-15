@@ -460,10 +460,7 @@ fn probe<T: Transport>(
                     let bare = cli.alive;
                     out!("{}", output::alive_line(&h.name, bare, h.mac.as_ref(), rtt));
                 }
-                Event::Unreachable if cli.unreachable => out!("{}", h.name),
-                Event::Unreachable if !cli.alive && !hide_results(cli) => {
-                    out!("{}", output::unreachable_line(&h.name));
-                }
+                // Unreachable hosts are listed at the end, see below.
                 Event::Reply { ping, bytes, rtt } if per_ping_lines(cli) => {
                     out!(
                         "{}{}",
@@ -520,6 +517,17 @@ fn probe<T: Transport>(
     );
     signals::restore();
     let totals = totals.context("waiting for replies")?;
+    // Like fping, the unreachable hosts are listed when all is done, in
+    // the order they were given, after the alive ones.
+    if text && cfg.count.is_none() {
+        for h in hosts.iter().filter(|h| !h.alive()) {
+            if cli.unreachable {
+                out!("{}", h.name);
+            } else if !cli.alive && !hide_results(cli) {
+                out!("{}", output::unreachable_line(&h.name));
+            }
+        }
+    }
     Ok(totals)
 }
 

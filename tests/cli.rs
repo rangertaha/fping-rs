@@ -565,6 +565,28 @@ fn netns_unreachable_and_raw_fallback() {
     assert!(stderr(&o).contains("using a raw socket"), "{}", stderr(&o));
 }
 
+/// Like fping, unreachable hosts are listed at the end in the order given,
+/// after the alive ones, whether they timed out or failed to send.
+#[test]
+#[ignore = "needs unprivileged user namespaces; run with --ignored"]
+fn netns_unreachable_listed_last() {
+    if !netns_ok() {
+        return;
+    }
+    let o = in_netns(
+        r#"ip link set lo up; ip link add d0 type dummy; ip link set d0 up
+        ip route add 192.0.2.0/24 dev d0
+        "$1" -r 0 -t 50 -i 200 192.0.2.1 10.255.0.1 127.0.0.1
+        "$1" -u -r 0 -t 50 -i 200 192.0.2.1 10.255.0.1 127.0.0.1"#,
+    );
+    assert_eq!(o.status.code(), Some(1), "{}", stderr(&o));
+    assert_eq!(
+        stdout(&o),
+        "127.0.0.1 is alive\n192.0.2.1 is unreachable\n10.255.0.1 is unreachable\n\
+         192.0.2.1\n10.255.0.1\n"
+    );
+}
+
 /// A failed send means no reply can come, so like fping the host is given up
 /// on at once instead of after every retry times out.
 #[test]
