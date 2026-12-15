@@ -33,6 +33,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   fping, instead of "Not enough hosts reachable" and 1.
 - `-4` and `-6` are passed to the resolver like fping does, so names resolve
   and fail the same way, with the resolver's error messages.
+- Ctrl-C in count and loop mode leaves the pings still waiting for a reply
+  out of the summaries, like fping, instead of counting them as lost.
 
 ## [0.1.0] - 2026-12-12
 
