@@ -230,6 +230,12 @@ pub enum Event {
     },
     /// An ICMP error came back for a ping. The ping still times out.
     IcmpError(IcmpError),
+    /// Another reply to a ping that was already answered.
+    Duplicate {
+        ping: u32,
+        bytes: usize,
+        rtt: Duration,
+    },
 }
 
 #[derive(Debug, Default, Clone)]
@@ -239,6 +245,8 @@ pub struct Totals {
     pub timeouts: u64,
     /// ICMP errors about our pings.
     pub other_icmp: u64,
+    /// Replies to pings that were already answered. Not in `received`.
+    pub duplicates: u64,
     pub min: Option<Duration>,
     pub max: Option<Duration>,
     pub sum: Duration,
@@ -267,6 +275,16 @@ struct Probe {
     deadline: Instant,
 }
 
+/// A ping that got its reply, kept to spot duplicates of the reply.
+struct Answered {
+    host: usize,
+    ping: u32,
+    sent: Instant,
+}
+
+/// Like fping, a reply more than this long after its ping isn't matched to it.
+const DUPLICATE_WINDOW: Duration = Duration::from_secs(10);
+
 /// Pings the hosts until each is done, or until `signals` asks to stop.
 /// `on_snapshot` is called when `signals` asks for interim statistics, with
 /// true, or when a -Q report is due, with false. After it each host's split
@@ -284,6 +302,7 @@ pub fn run<T: Transport>(
     let mut sends: BinaryHeap<Reverse<(Instant, usize)>> = BinaryHeap::new();
     let mut deadlines: BinaryHeap<Reverse<(Instant, u16)>> = BinaryHeap::new();
     let mut probes: HashMap<u16, Probe> = HashMap::new();
+    let mut answered: HashMap<u16, Answered> = HashMap::new();
     let mut by_addr: HashMap<IpAddr, Vec<usize>> = HashMap::new();
     let mut next_seq: u16 = 0;
     let mut last_send: Option<Instant> = None;
@@ -417,6 +436,7 @@ pub fn run<T: Transport>(
             }
             let seq = next_seq;
             next_seq = next_seq.wrapping_add(1);
+            answered.remove(&seq);
 
             let h = &mut hosts[i];
             h.next_send = None;
@@ -534,11 +554,41 @@ pub fn run<T: Transport>(
                     }
                 }
             };
-            let Some(p) = probes.get(&seq) else { continue };
+            let Some(p) = probes.get(&seq) else {
+                // Like fping, a duplicate reply is reported, and counted
+                // apart from the replies.
+                let Some(a) = answered.get(&seq) else {
+                    continue;
+                };
+                let rtt = reply.at.saturating_duration_since(a.sent);
+                let h = &hosts[a.host];
+                if same_addr(h.addr, reply.from) && rtt < DUPLICATE_WINDOW {
+                    totals.duplicates += 1;
+                    on_event(
+                        h,
+                        Event::Duplicate {
+                            ping: a.ping,
+                            bytes: reply.bytes,
+                            rtt,
+                        },
+                    );
+                }
+                continue;
+            };
             if !same_addr(hosts[p.host].addr, reply.from) {
                 continue;
             }
             let p = probes.remove(&seq).unwrap();
+            if reply.seq.is_some() {
+                answered.insert(
+                    seq,
+                    Answered {
+                        host: p.host,
+                        ping: p.ping,
+                        sent: p.sent,
+                    },
+                );
+            }
             let rtt = reply.at.saturating_duration_since(p.sent);
             let h = &mut hosts[p.host];
             h.pending.retain(|&s| s != seq);
@@ -603,6 +653,8 @@ mod tests {
         fail: HashSet<IpAddr>,
         /// Answer these with an ICMP error from 10.0.0.254 instead.
         icmp_errors: HashSet<IpAddr>,
+        /// Extra copies of each reply.
+        duplicates: usize,
     }
 
     impl Fake {
@@ -615,6 +667,7 @@ mod tests {
                 sends: Vec::new(),
                 fail: HashSet::new(),
                 icmp_errors: HashSet::new(),
+                duplicates: 0,
             }
         }
     }
@@ -649,14 +702,25 @@ mod tests {
                     .push_back(error("10.9.9.9".parse().unwrap(), seq));
             }
             if self.alive.contains(&addr) {
-                self.queue.push_back(Reply {
+                let reply = Reply {
                     from: addr,
                     seq: self.use_seq.then_some(seq),
                     bytes: 64,
                     mac: (!self.use_seq).then_some([2, 0, 0, 0, 0, 1]),
                     at: Instant::now(),
                     icmp_error: None,
-                });
+                };
+                self.queue.push_back(reply.clone());
+                for _ in 0..self.duplicates {
+                    self.queue.push_back(reply.clone());
+                }
+                // A copy from elsewhere is no duplicate.
+                if self.duplicates > 0 {
+                    self.queue.push_back(Reply {
+                        from: "10.9.9.9".parse().unwrap(),
+                        ..reply
+                    });
+                }
             }
             Ok(())
         }
@@ -712,6 +776,7 @@ mod tests {
                     Event::Timeout { .. } => "timeout",
                     Event::SendError { .. } => "senderror",
                     Event::IcmpError(_) => "icmperror",
+                    Event::Duplicate { .. } => "duplicate",
                 };
                 events.push((h.name.clone(), kind.to_string()));
             },
@@ -741,6 +806,41 @@ mod tests {
         assert_eq!(names(&events, "icmperror").len(), 2);
         assert_eq!(names(&events, "timeout").len(), 2);
         assert_eq!((totals.other_icmp, hs[0].lost), (2, 2));
+    }
+
+    /// Like fping, extra replies to a ping are reported as duplicates and
+    /// counted apart from the replies.
+    #[test]
+    fn duplicates_reported_and_counted_apart() {
+        let mut fake = Fake::new(&["10.0.0.1"]);
+        fake.duplicates = 2;
+        let mut hs = hosts(&["10.0.0.1"]);
+        let (totals, events) = collect(&mut fake, &mut hs, &cfg(None));
+        assert_eq!(names(&events, "alive"), vec!["10.0.0.1"]);
+        assert_eq!(names(&events, "duplicate"), vec!["10.0.0.1"; 2]);
+        assert_eq!((totals.received, totals.duplicates), (1, 2));
+        assert_eq!(hs[0].received, 1);
+
+        let mut fake = Fake::new(&["10.0.0.1"]);
+        fake.duplicates = 1;
+        let mut hs = hosts(&["10.0.0.1"]);
+        let mut seen = Vec::new();
+        let totals = run(
+            &mut fake,
+            &mut hs,
+            &cfg(Some(3)),
+            &Signals::new(),
+            |_, e| {
+                if let Event::Duplicate { ping, bytes, .. } = e {
+                    seen.push((ping, bytes));
+                }
+            },
+            |_, _| {},
+        )
+        .unwrap();
+        assert_eq!(seen, vec![(0, 64), (1, 64), (2, 64)]);
+        assert_eq!((totals.received, totals.duplicates), (3, 3));
+        assert_eq!((hs[0].sent, hs[0].received, hs[0].loss_pct()), (3, 3, 0));
     }
 
     #[test]

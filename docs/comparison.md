@@ -150,6 +150,8 @@ Differences on purpose:
 * `-g` and ranges are limited to 1048576 addresses. fping will expand a /8.
 * fping-rs prints a note on stderr when it falls back to raw sockets.
 * In loop mode fping 5.1 still prints the per-ping lines with `-q` or `-x`. fping-rs hides them, as fping's man page describes.
+* Duplicate replies are printed in every mode. fping 5.1 doesn't print them in count mode when it prints the per-ping lines.
+* In loop mode fping 5.1 counts a duplicate reply as another reply, so it can show more replies than pings sent. fping-rs prints the duplicate line and leaves it out of the per-target counts, as in the other modes.
 * `-m` pings each address once. fping 5.1 can list an address twice when the resolver returns it more than once.
 * Errors setting up the sockets (`-S`, `-I`, `-k`) have their own wording and exit with 4. fping exits with 1 for a bad `-I`.
 * `-O` takes 0 to 255, `-b` at most 65000, and `-t` and `-p` at least 1. fping takes larger or zero values.

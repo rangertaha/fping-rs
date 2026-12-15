@@ -487,6 +487,12 @@ fn probe<T: Transport>(
                 Event::IcmpError(e) if !cli.quiet() => {
                     errln!("{}", output::icmp_error_line(&e, &h.name))
                 }
+                // fping shows these only when it isn't printing a line per
+                // reply, and in loop mode counts them as replies. fping-rs
+                // always shows them and never counts them as replies.
+                Event::Duplicate { ping, bytes, rtt } => {
+                    errln!("{}", output::duplicate_line(&h.name, ping, bytes, rtt))
+                }
                 _ => {}
             }
         },
