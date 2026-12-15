@@ -1,5 +1,4 @@
 # Manual rebuild of the docs site. Tagged releases deploy it from release.yml.
-# Skipped while the repository is private.
 name: pages
 
 on:
@@ -14,7 +13,6 @@ concurrency:
 
 jobs:
   build:
-    if: ${{ !github.event.repository.private }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -47,7 +45,6 @@ jobs:
           path: target/book
 
   deploy:
-    if: ${{ !github.event.repository.private }}
     needs: build
     runs-on: ubuntu-24.04
     permissions:
