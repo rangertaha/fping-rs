@@ -490,9 +490,10 @@ fn probe<T: Transport>(
                 _ => {}
             }
         },
-        |hosts| {
-            // SIGQUIT or -Q: counts since the last report, like fping.
-            if text && cli.netdata && cli.squiet.is_some() {
+        |hosts, quit| {
+            // SIGQUIT or -Q: counts since the last report, like fping. -N
+            // changes the -Q reports only.
+            if text && cli.netdata && cli.squiet.is_some() && !quit {
                 let every = cli.squiet.unwrap_or(0.0) as u64;
                 for h in hosts {
                     out!(

@@ -35,6 +35,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and fail the same way, with the resolver's error messages.
 - Ctrl-C in count and loop mode leaves the pings still waiting for a reply
   out of the summaries, like fping, instead of counting them as lost.
+- SIGQUIT prints the interim counts on stderr with `-N` too, like fping,
+  instead of netdata text.
 
 ## [0.1.0] - 2026-12-12
 

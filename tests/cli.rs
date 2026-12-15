@@ -929,6 +929,33 @@ fn netns_quit_prints_interim_stats() {
     );
 }
 
+/// -N changes the -Q reports only: SIGQUIT still prints the counts on
+/// stderr, like fping.
+#[test]
+#[ignore = "needs unprivileged user namespaces; run with --ignored"]
+fn netns_quit_with_netdata() {
+    if !netns_ok() {
+        return;
+    }
+    let o = in_netns(
+        r#"ip link set lo up; "$1" -N -Q 10 -l -p 100 127.0.0.1 & p=$!
+           sleep 0.35; kill -QUIT $p; sleep 0.2; kill -INT $p; wait $p"#,
+    );
+    assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+    assert_eq!(stdout(&o), "");
+    let err = stderr(&o);
+    let lines: Vec<&str> = err
+        .lines()
+        .filter(|l| !l.starts_with("fping-rs:"))
+        .collect();
+    assert_eq!(lines.len(), 3, "{err}");
+    assert!(lines[0].starts_with('[') && lines[0].len() == 10, "{err}");
+    assert!(
+        lines[1].starts_with("127.0.0.1 : xmt/rcv/%loss = "),
+        "{err}"
+    );
+}
+
 /// Names are looked up in parallel, but their errors keep the order the
 /// targets were given in.
 #[test]
