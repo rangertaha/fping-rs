@@ -268,15 +268,16 @@ struct Probe {
 }
 
 /// Pings the hosts until each is done, or until `signals` asks to stop.
-/// `on_snapshot` is called when `signals` asks for interim statistics,
-/// after which each host's split counts start over.
+/// `on_snapshot` is called when `signals` asks for interim statistics, with
+/// true, or when a -Q report is due, with false. After it each host's split
+/// counts start over.
 pub fn run<T: Transport>(
     transport: &mut T,
     hosts: &mut [Host],
     cfg: &Config,
     signals: &Signals,
     mut on_event: impl FnMut(&Host, Event),
-    mut on_snapshot: impl FnMut(&[Host]),
+    mut on_snapshot: impl FnMut(&[Host], bool),
 ) -> io::Result<Totals> {
     let start = Instant::now();
     let mut totals = Totals::default();
@@ -313,8 +314,9 @@ pub fn run<T: Transport>(
             _ => false,
         };
         // Both, if a SIGQUIT comes along at the same time, make one report.
-        if signals.take_snapshot() | report_due {
-            on_snapshot(hosts);
+        let quit = signals.take_snapshot();
+        if quit || report_due {
+            on_snapshot(hosts, quit);
             for h in hosts.iter_mut() {
                 h.split = Split::default();
             }
@@ -713,7 +715,7 @@ mod tests {
                 };
                 events.push((h.name.clone(), kind.to_string()));
             },
-            |_| {},
+            |_, _| {},
         )
         .unwrap();
         (totals, events)
@@ -878,7 +880,7 @@ mod tests {
             &c,
             &Signals::new(),
             |_, e| replies += matches!(e, Event::Reply { .. }) as u32,
-            |_| {},
+            |_, _| {},
         )
         .unwrap();
         assert_eq!(replies, 0);
@@ -916,7 +918,7 @@ mod tests {
             &c,
             &Signals::new(),
             |_, e| alive |= matches!(e, Event::Alive { .. }),
-            |_| {},
+            |_, _| {},
         )
         .unwrap();
         assert!(!alive);
@@ -976,7 +978,7 @@ mod tests {
                 Event::Alive { .. } => alive += 1,
                 _ => {}
             },
-            |_| {},
+            |_, _| {},
         )
         .unwrap();
         assert_eq!(errors.len(), 1, "{errors:?}");
@@ -1032,7 +1034,7 @@ mod tests {
                 Event::SendError { .. } => pings.push(99),
                 _ => {}
             },
-            |_| {},
+            |_, _| {},
         )
         .unwrap();
         assert_eq!(pings, vec![99, 0, 1]);
@@ -1088,7 +1090,7 @@ mod tests {
             &c,
             &signals,
             |h, e| events.push(format!("{} {e:?}", h.name)),
-            |_| {},
+            |_, _| {},
         )
         .unwrap();
         assert!(start.elapsed() < Duration::from_secs(1));
@@ -1123,7 +1125,7 @@ mod tests {
             &c,
             &signals,
             |_, e| timeouts += matches!(e, Event::Timeout { .. }) as u32,
-            |_| {},
+            |_, _| {},
         )
         .unwrap();
         assert_eq!(timeouts, 0);
@@ -1177,7 +1179,7 @@ mod tests {
             &c,
             &Signals::new(),
             |_, _| {},
-            |_| reports.push(start.elapsed()),
+            |_, _| reports.push(start.elapsed()),
         )
         .unwrap();
         // The 100 ms stall missed about ten reports; only one is made for
@@ -1204,9 +1206,11 @@ mod tests {
             &c,
             &Signals::new(),
             |_, _| {},
-            |hs| reports.push((start.elapsed(), hs[0].split.sent)),
+            |hs, quit| reports.push((start.elapsed(), hs[0].split.sent, quit)),
         )
         .unwrap();
+        // -Q reports, not SIGQUIT ones.
+        assert!(reports.iter().all(|r| !r.2), "{reports:?}");
         // About 150 ms of pinging: reports near 50 and 100 ms, maybe 150.
         assert!((2..=3).contains(&reports.len()), "{reports:?}");
         assert!(reports[0].0 >= Duration::from_millis(50), "{reports:?}");
@@ -1238,7 +1242,8 @@ mod tests {
             &c,
             &signals,
             |_, _| {},
-            |hosts| {
+            |hosts, quit| {
+                assert!(quit);
                 seen.push(
                     hosts
                         .iter()
@@ -1345,7 +1350,7 @@ mod tests {
                     pings.push((ping, h.lost, h.running_loss_pct()));
                 }
             },
-            |_| {},
+            |_, _| {},
         )
         .unwrap();
         assert_eq!(pings, vec![(0, 1, 100), (1, 2, 100), (2, 3, 100)]);
