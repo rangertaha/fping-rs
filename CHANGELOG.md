@@ -27,6 +27,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   of stopping with an error.
 - Unreachable hosts are listed at the end in the order given, after the
   alive ones, like fping, instead of as each one times out.
+- `-A -n` shows a target given as a name as "name (address)", like fping,
+  instead of only the address.
 
 ## [0.1.0] - 2026-12-12
 
