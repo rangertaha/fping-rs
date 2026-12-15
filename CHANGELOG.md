@@ -37,6 +37,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   out of the summaries, like fping, instead of counting them as lost.
 - SIGQUIT prints the interim counts on stderr with `-N` too, like fping,
   instead of netdata text.
+- Name lookup errors are worded like fping's in the static musl build too,
+  for example "Name or service not known" instead of "Name does not
+  resolve".
 
 ## [0.1.0] - 2026-12-12
 
