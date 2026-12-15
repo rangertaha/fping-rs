@@ -1,5 +1,5 @@
 use std::io::{BufRead, Read};
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, ToSocketAddrs};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::UsageError;
@@ -238,39 +238,83 @@ pub fn resolve(name: &str, family: Family) -> Result<(IpAddr, u32), String> {
 }
 
 /// Resolves a host name or address literal to all its addresses, in the
-/// resolver's order and each once. Never returns an empty list.
+/// resolver's order and each once. Never returns an empty list. Like
+/// fping, -4 and -6 are passed to the resolver, so its errors are the
+/// ones fping prints.
 pub fn resolve_all(name: &str, family: Family) -> Result<Vec<(IpAddr, u32)>, String> {
-    let wanted = |a: &IpAddr| match family {
-        Family::Any => true,
-        Family::V4 => a.is_ipv4(),
-        Family::V6 => a.is_ipv6(),
-    };
     if let Ok(addr) = name.parse::<IpAddr>() {
-        return if wanted(&addr) {
-            Ok(vec![(addr, 0)])
-        } else {
-            Err("Address family for hostname not supported".into())
+        let wanted = match family {
+            Family::Any => true,
+            Family::V4 => addr.is_ipv4(),
+            Family::V6 => addr.is_ipv6(),
         };
+        if wanted {
+            return Ok(vec![(addr, 0)]);
+        }
     }
-    let addrs = (name, 0).to_socket_addrs().map_err(|e| {
-        let msg = e.to_string();
-        msg.strip_prefix("failed to lookup address information: ")
-            .map(str::to_string)
-            .unwrap_or(msg)
-    })?;
+    let list = getaddrinfo(name, family)?;
+    if list.is_empty() {
+        return Err("no address for the requested family".into());
+    }
+    Ok(list)
+}
+
+/// getaddrinfo(3) for one family, or both. Returns each address once.
+fn getaddrinfo(name: &str, family: Family) -> Result<Vec<(IpAddr, u32)>, String> {
+    let c_name = std::ffi::CString::new(name).map_err(|_| "Name or service not known")?;
+    // SAFETY: an all-zero addrinfo is a valid "no hints" value.
+    let mut hints: libc::addrinfo = unsafe { std::mem::zeroed() };
+    hints.ai_family = match family {
+        Family::Any => libc::AF_UNSPEC,
+        Family::V4 => libc::AF_INET,
+        Family::V6 => libc::AF_INET6,
+    };
+    hints.ai_socktype = libc::SOCK_STREAM;
+    let mut res: *mut libc::addrinfo = std::ptr::null_mut();
+    // SAFETY: c_name and hints live for the call, and res is freed below.
+    let rc = unsafe { libc::getaddrinfo(c_name.as_ptr(), std::ptr::null(), &hints, &mut res) };
+    if rc != 0 {
+        if rc == libc::EAI_SYSTEM {
+            return Err(std::io::Error::last_os_error().to_string());
+        }
+        // SAFETY: gai_strerror returns a static NUL terminated string.
+        let msg = unsafe { std::ffi::CStr::from_ptr(libc::gai_strerror(rc)) };
+        return Err(msg.to_string_lossy().into_owned());
+    }
     let mut list: Vec<(IpAddr, u32)> = Vec::new();
-    for a in addrs.filter(|a| wanted(&a.ip())) {
-        let a = match a {
-            SocketAddr::V4(v4) => (IpAddr::V4(*v4.ip()), 0),
-            SocketAddr::V6(v6) => (IpAddr::V6(*v6.ip()), v6.scope_id()),
+    let mut cur = res;
+    while !cur.is_null() {
+        // SAFETY: cur is a node of the list getaddrinfo returned.
+        let ai = unsafe { &*cur };
+        cur = ai.ai_next;
+        if ai.ai_addr.is_null() {
+            continue;
+        }
+        let a = match ai.ai_family {
+            libc::AF_INET => {
+                // SAFETY: the family says ai_addr is a sockaddr_in.
+                let sin = unsafe { &*(ai.ai_addr as *const libc::sockaddr_in) };
+                (
+                    IpAddr::V4(Ipv4Addr::from(u32::from_be(sin.sin_addr.s_addr))),
+                    0,
+                )
+            }
+            libc::AF_INET6 => {
+                // SAFETY: the family says ai_addr is a sockaddr_in6.
+                let sin6 = unsafe { &*(ai.ai_addr as *const libc::sockaddr_in6) };
+                (
+                    IpAddr::V6(Ipv6Addr::from(sin6.sin6_addr.s6_addr)),
+                    sin6.sin6_scope_id,
+                )
+            }
+            _ => continue,
         };
         if !list.contains(&a) {
             list.push(a);
         }
     }
-    if list.is_empty() {
-        return Err("no address for the requested family".into());
-    }
+    // SAFETY: res came from a successful getaddrinfo and is freed once.
+    unsafe { libc::freeaddrinfo(res) };
     Ok(list)
 }
 
@@ -539,6 +583,21 @@ mod tests {
         );
         assert!(resolve("::1", Family::V4).is_err());
         assert!(resolve("127.0.0.1", Family::V6).is_err());
+    }
+
+    /// -4 and -6 go to the resolver as hints, like fping, so its answers
+    /// and errors are fping's. glibc maps an IPv4-mapped literal to IPv4.
+    #[test]
+    #[cfg(target_env = "gnu")]
+    fn resolve_passes_family_to_resolver() {
+        assert_eq!(
+            resolve_all("::ffff:127.0.0.1", Family::V4).unwrap(),
+            vec![(v4("127.0.0.1"), 0)]
+        );
+        assert_eq!(
+            resolve("127.0.0.1", Family::V6).unwrap_err(),
+            "Address family for hostname not supported"
+        );
     }
 
     #[test]
