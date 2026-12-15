@@ -21,6 +21,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   instead of one after another. Output and error messages keep the order the
   targets were given in.
 
+### Fixed
+
+- An option given more than once takes the last value, like fping, instead
+  of stopping with an error.
+
 ## [0.1.0] - 2026-12-12
 
 ### Added

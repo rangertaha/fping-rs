@@ -7,6 +7,7 @@ use clap::Parser;
     name = "fping-rs",
     version,
     disable_version_flag = true,
+    args_override_self = true,
     about = "Ping many hosts in parallel with ICMP echo or ARP",
     after_help = "Exit status: 0 all alive, 1 some unreachable, 2 address not found, \
                   3 invalid arguments, 4 system error. With -x: 0 if enough targets are \
@@ -317,6 +318,27 @@ mod tests {
         assert!(parse_secs("NaN").is_err());
         assert!(parse_secs("1e10").is_err());
         assert_eq!(parse_secs("1e3"), Ok(1000.0));
+    }
+
+    #[test]
+    fn repeated_options_last_wins() {
+        let parse = |args: &[&str]| {
+            let mut argv = vec!["fping-rs"];
+            argv.extend_from_slice(args);
+            Cli::try_parse_from(argv).unwrap()
+        };
+        let cli = parse(&["-c", "1", "-c", "3", "-t", "30", "-t", "40", "a", "b"]);
+        assert_eq!((cli.count, cli.timeout), (Some(3), Some(40)));
+        assert_eq!(cli.targets, ["a", "b"]);
+        let cli = parse(&[
+            "-q", "-q", "-a", "-a", "-s", "-s", "-x", "1", "-x", "2", "a",
+        ]);
+        assert!(cli.quiet && cli.alive && cli.stats);
+        assert_eq!(cli.reachable, Some(2));
+        assert_eq!(parse(&["a", "-c", "1", "b"]).targets, ["a", "b"]);
+        // Options that can't go together still can't.
+        assert!(Cli::try_parse_from(["fping-rs", "-l", "-c", "1", "a"]).is_err());
+        assert!(Cli::try_parse_from(["fping-rs", "-a", "-u", "a"]).is_err());
     }
 
     #[test]
