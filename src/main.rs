@@ -390,17 +390,15 @@ fn strip_os_error(msg: &str) -> &str {
 /// (-A with -n or -d), like fping.
 fn display_name(cli: &Cli, given: &str, addr: IpAddr, scope: u32) -> String {
     let lookup = cli.rdns || (cli.name && given.parse::<IpAddr>().is_ok());
-    if lookup {
-        let name = targets::reverse(addr, scope).unwrap_or_else(|| given.to_string());
-        if cli.addr {
-            format!("{name} ({addr})")
-        } else {
-            name
-        }
-    } else if cli.addr {
-        addr.to_string()
+    let name = if lookup {
+        targets::reverse(addr, scope).unwrap_or_else(|| given.to_string())
     } else {
         given.to_string()
+    };
+    match (cli.addr, cli.name || cli.rdns) {
+        (true, true) => format!("{name} ({addr})"),
+        (true, false) => addr.to_string(),
+        (false, _) => name,
     }
 }
 

@@ -526,7 +526,7 @@ fn reverse_names() {
         eprintln!("skipping: 127.0.0.1 has no name in /etc/hosts");
         return;
     };
-    let cases: [(&[&str], String); 5] = [
+    let cases: [(&[&str], String); 6] = [
         (&["-n", "127.0.0.1"], format!("{name} is alive\n")),
         (
             &["--name", "-A", "127.0.0.1"],
@@ -537,10 +537,14 @@ fn reverse_names() {
             &["-d", "-A", "-4", "localhost"],
             format!("{name} (127.0.0.1) is alive\n"),
         ),
-        // -n leaves names alone.
+        // -n leaves names alone, and -A adds the address.
         (
             &["-n", "-4", "localhost"],
             "localhost is alive\n".to_string(),
+        ),
+        (
+            &["-n", "-A", "-4", "localhost"],
+            "localhost (127.0.0.1) is alive\n".to_string(),
         ),
     ];
     for (args, want) in cases {
