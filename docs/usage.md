@@ -15,7 +15,7 @@ $ fping-rs -e -g 127.0.0.0/30
 
 Ranges can be written as `127.0.0.1-127.0.0.9`, `127.0.0.1-9`, or with `-g 127.0.0.1 127.0.0.9`. Use `-f FILE` (or `-f -`) to read targets one per line. With no targets and stdin not a terminal, targets are read from stdin. Names, and the reverse names for `-n` and `-d`, are looked up 16 at a time, so a long list of names starts faster; the output keeps the order the targets were given in.
 
-Unreachable hosts are printed after the retries run out. This one was run in a network namespace where 192.0.2.0/24 goes nowhere:
+Unreachable hosts are listed at the end, after the alive ones, like fping does. This one was run in a network namespace where 192.0.2.0/24 goes nowhere:
 
 ```
 $ fping-rs -t 100 -r 1 127.0.0.1 192.0.2.1

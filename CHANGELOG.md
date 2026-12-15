@@ -25,6 +25,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - An option given more than once takes the last value, like fping, instead
   of stopping with an error.
+- Unreachable hosts are listed at the end in the order given, after the
+  alive ones, like fping, instead of as each one times out.
 
 ## [0.1.0] - 2026-12-12
 
