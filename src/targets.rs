@@ -252,16 +252,52 @@ pub fn resolve_all(name: &str, family: Family) -> Result<Vec<(IpAddr, u32)>, Str
             return Ok(vec![(addr, 0)]);
         }
     }
-    let list = getaddrinfo(name, family)?;
+    let list = getaddrinfo(name, family).map_err(|e| {
+        // musl has no EAI_ADDRFAMILY and says the name doesn't resolve.
+        if e == libc::EAI_NONAME && name.parse::<IpAddr>().is_ok() {
+            gai_message(EAI_ADDRFAMILY)
+        } else {
+            gai_message(e)
+        }
+    })?;
     if list.is_empty() {
         return Err("no address for the requested family".into());
     }
     Ok(list)
 }
 
-/// getaddrinfo(3) for one family, or both. Returns each address once.
-fn getaddrinfo(name: &str, family: Family) -> Result<Vec<(IpAddr, u32)>, String> {
-    let c_name = std::ffi::CString::new(name).map_err(|_| "Name or service not known")?;
+/// glibc's value, which the libc crate doesn't define.
+const EAI_ADDRFAMILY: libc::c_int = -9;
+
+/// A getaddrinfo error worded as glibc's gai_strerror words it, as fping
+/// prints it, also in the static musl build whose own wording differs.
+fn gai_message(code: libc::c_int) -> String {
+    let msg = match code {
+        libc::EAI_SYSTEM => return std::io::Error::last_os_error().to_string(),
+        libc::EAI_NONAME => "Name or service not known",
+        libc::EAI_AGAIN => "Temporary failure in name resolution",
+        libc::EAI_FAIL => "Non-recoverable failure in name resolution",
+        libc::EAI_NODATA => "No address associated with hostname",
+        EAI_ADDRFAMILY => "Address family for hostname not supported",
+        libc::EAI_FAMILY => "ai_family not supported",
+        libc::EAI_MEMORY => "Memory allocation failure",
+        libc::EAI_BADFLAGS => "Bad value for ai_flags",
+        libc::EAI_SERVICE => "Servname not supported for ai_socktype",
+        libc::EAI_SOCKTYPE => "ai_socktype not supported",
+        libc::EAI_OVERFLOW => "Result too large for supplied buffer",
+        _ => {
+            // SAFETY: gai_strerror returns a static NUL terminated string.
+            let msg = unsafe { std::ffi::CStr::from_ptr(libc::gai_strerror(code)) };
+            return msg.to_string_lossy().into_owned();
+        }
+    };
+    msg.to_string()
+}
+
+/// getaddrinfo(3) for one family, or both. Returns each address once, or
+/// the error code.
+fn getaddrinfo(name: &str, family: Family) -> Result<Vec<(IpAddr, u32)>, libc::c_int> {
+    let c_name = std::ffi::CString::new(name).map_err(|_| libc::EAI_NONAME)?;
     // SAFETY: an all-zero addrinfo is a valid "no hints" value.
     let mut hints: libc::addrinfo = unsafe { std::mem::zeroed() };
     hints.ai_family = match family {
@@ -274,12 +310,7 @@ fn getaddrinfo(name: &str, family: Family) -> Result<Vec<(IpAddr, u32)>, String>
     // SAFETY: c_name and hints live for the call, and res is freed below.
     let rc = unsafe { libc::getaddrinfo(c_name.as_ptr(), std::ptr::null(), &hints, &mut res) };
     if rc != 0 {
-        if rc == libc::EAI_SYSTEM {
-            return Err(std::io::Error::last_os_error().to_string());
-        }
-        // SAFETY: gai_strerror returns a static NUL terminated string.
-        let msg = unsafe { std::ffi::CStr::from_ptr(libc::gai_strerror(rc)) };
-        return Err(msg.to_string_lossy().into_owned());
+        return Err(rc);
     }
     let mut list: Vec<(IpAddr, u32)> = Vec::new();
     let mut cur = res;
@@ -583,6 +614,27 @@ mod tests {
         );
         assert!(resolve("::1", Family::V4).is_err());
         assert!(resolve("127.0.0.1", Family::V6).is_err());
+    }
+
+    /// Errors are worded like glibc's, as fping prints them, also when
+    /// built against musl.
+    #[test]
+    fn resolver_errors_worded_like_fping() {
+        assert_eq!(gai_message(libc::EAI_NONAME), "Name or service not known");
+        assert_eq!(
+            gai_message(libc::EAI_AGAIN),
+            "Temporary failure in name resolution"
+        );
+        assert_eq!(
+            gai_message(libc::EAI_NODATA),
+            "No address associated with hostname"
+        );
+        for (name, family) in [("::1", Family::V4), ("127.0.0.1", Family::V6)] {
+            assert_eq!(
+                resolve(name, family).unwrap_err(),
+                "Address family for hostname not supported"
+            );
+        }
     }
 
     /// -4 and -6 go to the resolver as hints, like fping, so its answers
