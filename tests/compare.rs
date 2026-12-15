@@ -84,14 +84,14 @@ fn icmp_errors_match_fping() {
     }
 }
 
-/// fping and fping-rs in a namespace where loopback sends every packet
-/// twice, so each ping to it gets four replies, and 192.0.2.1 goes to a
-/// dummy interface, so the run lasts long enough for all of them. Returns
-/// exit code, stdout and stderr, with times masked.
-fn duplicate_run(tool: &str, args: &[&str]) -> (Option<i32>, String, String) {
+/// fping and fping-rs in a namespace where loopback has this netem qdisc,
+/// and 192.0.2.1 goes to a dummy interface, so the run can last long enough
+/// for every reply. Returns exit code, stdout and stderr, with times masked.
+fn netem_run(netem: &str, tool: &str, args: &[&str]) -> (Option<i32>, String, String) {
     let script = r#"
         ip link set lo up
-        tc qdisc add dev lo root netem duplicate 100% delay 5ms || exit 77
+        tc qdisc add dev lo root netem $1 || exit 77
+        shift
         ip link add d0 type dummy && ip link set d0 up
         ip addr add 192.0.2.254/24 dev d0
         echo "0 0" > /proc/sys/net/ipv4/ping_group_range
@@ -99,7 +99,7 @@ fn duplicate_run(tool: &str, args: &[&str]) -> (Option<i32>, String, String) {
         exec "$tool" "$@"
     "#;
     let o = Command::new("unshare")
-        .args(["-rn", "sh", "-c", script, "sh", tool])
+        .args(["-rn", "sh", "-c", script, "sh", netem, tool])
         .args(args)
         .output()
         .unwrap();
@@ -126,6 +126,19 @@ fn duplicate_run(tool: &str, args: &[&str]) -> (Option<i32>, String, String) {
             .join("\n")
     };
     (o.status.code(), mask(&o.stdout), mask(&o.stderr))
+}
+
+/// Loopback sends every packet twice, so each ping to it gets four replies.
+fn duplicate_run(tool: &str, args: &[&str]) -> (Option<i32>, String, String) {
+    netem_run("duplicate 100% delay 5ms", tool, args)
+}
+
+/// The number on the -s "replies received" line.
+fn replies_received(run: (Option<i32>, String, String)) -> Option<String> {
+    run.2
+        .lines()
+        .find(|l| l.to_lowercase().contains("replies received"))
+        .and_then(|l| l.split_whitespace().next().map(str::to_string))
 }
 
 /// Duplicate replies are reported as fping reports them, in the modes
@@ -155,18 +168,43 @@ fn duplicates_match_fping() {
         assert!(want.2.contains("duplicate for [0]"), "{args:?}: {want:?}");
         assert_eq!(got, want, "{args:?}");
     }
-    let received = |(_, _, err): (Option<i32>, String, String)| {
-        err.lines()
-            .find(|l| l.to_lowercase().contains("replies received"))
-            .and_then(|l| l.split_whitespace().next().map(str::to_string))
-    };
     let args = ["-s", "-q", "-t", "300", "-r", "0", "127.0.0.1", "192.0.2.1"];
-    let want = received(duplicate_run("fping", &args));
+    let want = replies_received(duplicate_run("fping", &args));
     assert_eq!(want.as_deref(), Some("4"));
     assert_eq!(
-        received(duplicate_run(env!("CARGO_BIN_EXE_fping-rs"), &args)),
+        replies_received(duplicate_run(env!("CARGO_BIN_EXE_fping-rs"), &args)),
         want
     );
+}
+
+/// Replies that come back after their ping timed out count in -s like in
+/// fping. Loopback adds 120 ms to each round trip here.
+#[test]
+#[ignore = "needs fping and unprivileged user namespaces; run with --ignored"]
+fn late_replies_match_fping() {
+    if !have_fping() {
+        eprintln!("skipping: fping is not installed");
+        return;
+    }
+    if netem_run("delay 60ms", "true", &[]).0 == Some(77) {
+        eprintln!("skipping: netem not available");
+        return;
+    }
+    for (args, n) in [
+        ("-s -q -c 3 -p 500 -t 100 127.0.0.1", "2"),
+        ("-s -c 2 -p 300 -t 100 127.0.0.1 192.0.2.1", "1"),
+        ("-s -t 50 -r 1 127.0.0.1 192.0.2.1", "1"),
+    ] {
+        let args: Vec<&str> = args.split_whitespace().collect();
+        let want = netem_run("delay 60ms", "fping", &args);
+        let got = netem_run("delay 60ms", env!("CARGO_BIN_EXE_fping-rs"), &args);
+        assert_eq!(
+            replies_received(want.clone()).as_deref(),
+            Some(n),
+            "{want:?}"
+        );
+        assert_eq!(replies_received(got), replies_received(want), "{args:?}");
+    }
 }
 
 /// Every case counts, so a fake fping that never matches must fail the run.

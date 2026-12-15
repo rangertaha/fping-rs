@@ -247,8 +247,12 @@ pub fn stats(c: &Counts, t: &Totals, probe: &str) -> String {
         String::new(),
         format!("{:>8} timeouts (waiting for response)", t.timeouts),
         format!("{:>8} {probe} requests sent", t.sent),
-        // Like fping, duplicates count here, but not in the times.
-        format!("{:>8} {probe} replies received", t.received + t.duplicates),
+        // Like fping, duplicate and late replies count here, but not in
+        // the times.
+        format!(
+            "{:>8} {probe} replies received",
+            t.received + t.duplicates + t.late
+        ),
     ];
     if probe != "ARP" {
         lines.push(format!("{:>8} other ICMP received", t.other_icmp));
@@ -301,6 +305,7 @@ pub fn summary_json(c: &Counts, t: &Totals) -> Value {
         "sent": t.sent,
         "received": t.received,
         "duplicates": t.duplicates,
+        "late": t.late,
         "timeouts": t.timeouts,
         "other_icmp": t.other_icmp,
         "rtt_ms": {"min": ms_f(t.min), "avg": ms_f(avg), "max": ms_f(t.max)},
@@ -568,6 +573,7 @@ mod tests {
             timeouts: 1,
             other_icmp: 2,
             duplicates: 0,
+            late: 0,
             min: Some(Duration::from_micros(10)),
             max: Some(Duration::from_micros(30)),
             sum: Duration::from_micros(40),
@@ -660,21 +666,22 @@ mod tests {
         );
     }
 
-    /// Like fping, duplicates count as replies received in -s, but not in
-    /// the times, and the duplicate line isn't padded.
+    /// Like fping, duplicate and late replies count as replies received in
+    /// -s, but not in the times, and the duplicate line isn't padded.
     #[test]
     fn duplicates_like_fping() {
         let t = Totals {
             sent: 1,
             received: 1,
             duplicates: 3,
+            late: 2,
             min: Some(Duration::from_micros(30)),
             max: Some(Duration::from_micros(30)),
             sum: Duration::from_micros(30),
             ..Default::default()
         };
         let s = stats(&Counts::default(), &t, "ICMP Echo");
-        assert!(s.contains("       4 ICMP Echo replies received\n"), "{s}");
+        assert!(s.contains("       6 ICMP Echo replies received\n"), "{s}");
         assert!(s.contains("\n 0.030 ms (avg round trip time)\n"), "{s}");
         let v = summary_json(&Counts::default(), &t);
         assert_eq!(
