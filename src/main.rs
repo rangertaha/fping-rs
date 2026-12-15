@@ -166,29 +166,28 @@ fn run(cli: Cli) -> Result<u8> {
         Family::Any
     };
 
-    let resolved: Vec<Target> = collect_targets(&cli)?
+    // Names are looked up in parallel, but kept, and reported, in order.
+    let names = collect_targets(&cli)?;
+    let resolved = targets::par_map(&names, targets::LOOKUP_THREADS, |name| {
+        if cli.all {
+            targets::resolve_all(name, family)
+        } else {
+            targets::resolve(name, family).map(|a| vec![a])
+        }
+    });
+    let resolved: Vec<Target> = names
         .into_iter()
-        .map(|name| {
-            let resolved = if cli.all {
-                targets::resolve_all(&name, family)
-            } else {
-                targets::resolve(&name, family).map(|a| vec![a])
-            };
-            Target { name, resolved }
-        })
+        .zip(resolved)
+        .map(|(name, resolved)| Target { name, resolved })
         .collect();
 
     let mut unknown = Vec::new();
-    let mut hosts = Vec::new();
+    let mut found = Vec::new();
     for t in resolved {
         match t.resolved {
             Ok(list) => {
                 for (addr, scope) in list {
-                    hosts.push(Host::new(
-                        display_name(&cli, &t.name, addr, scope),
-                        addr,
-                        scope,
-                    ));
+                    found.push((t.name.clone(), addr, scope));
                 }
             }
             Err(e) => {
@@ -199,6 +198,15 @@ fn run(cli: Cli) -> Result<u8> {
             }
         }
     }
+    // Reverse lookups for -n and -d run in parallel too.
+    let shown = targets::par_map(&found, targets::LOOKUP_THREADS, |(name, addr, scope)| {
+        display_name(&cli, name, *addr, *scope)
+    });
+    let mut hosts: Vec<Host> = found
+        .into_iter()
+        .zip(shown)
+        .map(|((_, addr, scope), shown)| Host::new(shown, addr, scope))
+        .collect();
 
     let cfg = Config {
         count: cli.pings(),

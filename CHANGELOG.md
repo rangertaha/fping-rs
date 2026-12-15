@@ -15,6 +15,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `-s` counts them on an "other ICMP received" line, and `--json` as
   `other_icmp` in the summary.
 
+### Changed
+
+- Names, and reverse names for `-n` and `-d`, are looked up 16 at a time
+  instead of one after another. Output and error messages keep the order the
+  targets were given in.
+
 ## [0.1.0] - 2026-12-12
 
 ### Added

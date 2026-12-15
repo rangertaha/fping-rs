@@ -887,3 +887,23 @@ fn netns_quit_prints_interim_stats() {
         "{err}"
     );
 }
+
+/// Names are looked up in parallel, but their errors keep the order the
+/// targets were given in.
+#[test]
+fn lookups_keep_target_order() {
+    let names: Vec<String> = (0..40).map(|i| format!("nohost{i}.invalid")).collect();
+    let args: Vec<&str> = ["-r", "0", "-t", "50"]
+        .into_iter()
+        .chain(names.iter().map(String::as_str))
+        .collect();
+    let o = run(&args);
+    assert_eq!(o.status.code(), Some(2), "{}", stderr(&o));
+    let err = stderr(&o);
+    let reported: Vec<&str> = err
+        .lines()
+        .filter_map(|l| l.split_once(": "))
+        .map(|(n, _)| n)
+        .collect();
+    assert_eq!(reported, names);
+}
