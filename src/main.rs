@@ -134,10 +134,13 @@ fn collect_targets(cli: &Cli) -> Result<Vec<String>> {
         }
         None => None,
     };
+    // Like fping, a list that turns out to be empty isn't a usage error:
+    // there's just nothing to ping.
+    let read_list = list.is_some();
     for t in list.into_iter().flatten() {
         add_targets(&mut tokens, expanded(t)?)?;
     }
-    if tokens.is_empty() {
+    if tokens.is_empty() && !read_list {
         return Err(UsageError("no targets given (see --help)".into()).into());
     }
     Ok(tokens)
@@ -330,7 +333,7 @@ fn run(cli: Cli) -> Result<u8> {
 
     Ok(if counts.unknown > 0 {
         2
-    } else if counts.unreachable > 0 {
+    } else if counts.unreachable > 0 || hosts.is_empty() {
         1
     } else {
         0
