@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Result, anyhow};
 use socket2::{Domain, Protocol, Socket, Type};
 
-use crate::engine::{Reply, Transport};
+use crate::engine::{IcmpError, Reply, Transport};
 
 const ECHO_REQUEST_V4: u8 = 8;
 const ECHO_REPLY_V4: u8 = 0;
@@ -78,6 +78,243 @@ pub fn parse_echo_reply(buf: &[u8], v6: bool, ip_header: bool) -> Option<EchoRep
         seq: u16::from_be_bytes([icmp[6], icmp[7]]),
         len: icmp.len(),
     })
+}
+
+/// fping's names for ICMP destination unreachable codes 0 to 15.
+const UNREACH_V4: [&str; 16] = [
+    "ICMP Network Unreachable",
+    "ICMP Host Unreachable",
+    "ICMP Protocol Unreachable",
+    "ICMP Port Unreachable",
+    "ICMP Unreachable (Fragmentation Needed)",
+    "ICMP Unreachable (Source Route Failed)",
+    "ICMP Unreachable (Destination Network Unknown)",
+    "ICMP Unreachable (Destination Host Unknown)",
+    "ICMP Unreachable (Source Host Isolated)",
+    "ICMP Unreachable (Communication with Network Prohibited)",
+    "ICMP Unreachable (Communication with Host Prohibited)",
+    "ICMP Unreachable (Network Unreachable For Type Of Service)",
+    "ICMP Unreachable (Host Unreachable For Type Of Service)",
+    "ICMP Unreachable (Communication Administratively Prohibited)",
+    "ICMP Unreachable (Host Precedence Violation)",
+    "ICMP Unreachable (Precedence cutoff in effect)",
+];
+
+const UNREACH_V6: [&str; 7] = [
+    "No Route to Destination",
+    "Communication with Destination Administratively Prohibited",
+    "Beyond Scope of Source Address",
+    "Address Unreachable",
+    "Port Unreachable",
+    "Source Address Failed Ingress/Egress Policy",
+    "Reject Route to Destination",
+];
+
+const TIME_EXCEEDED_V6: [&str; 2] = [
+    "Hop Limit Exceeded in Transit",
+    "Fragment Reassembly Time Exceeded",
+];
+
+const PARAM_PROBLEM_V6: [&str; 3] = [
+    "Erroneous Header Field",
+    "Unrecognized Next Header",
+    "Unrecognized IPv6 Option",
+];
+
+/// What an ICMP error says, worded as fping prints it, or None for a type
+/// that isn't an error about a packet we sent.
+pub fn error_message(v6: bool, typ: u8, code: u8) -> Option<String> {
+    let named = |what: &str, names: &[&str]| match names.get(code as usize) {
+        Some(name) => format!("{what} ({name})"),
+        None => format!("{what} (Code {code})"),
+    };
+    let msg = if v6 {
+        match typ {
+            1 => named("ICMPv6 Destination Unreachable", &UNREACH_V6),
+            2 => "ICMPv6 Packet Too Big".into(),
+            3 => named("ICMPv6 Time Exceeded", &TIME_EXCEEDED_V6),
+            4 => named("ICMPv6 Parameter Problem", &PARAM_PROBLEM_V6),
+            _ => return None,
+        }
+    } else {
+        match typ {
+            3 => UNREACH_V4
+                .get(code as usize)
+                .unwrap_or(&"ICMP Unreachable (Invalid Code)")
+                .to_string(),
+            4 => "ICMP Source Quench".into(),
+            5 => "ICMP Redirect".into(),
+            11 => "ICMP Time Exceeded".into(),
+            12 => "ICMP Parameter Problem".into(),
+            _ => return None,
+        }
+    };
+    Some(msg)
+}
+
+/// An ICMP error and the echo request it quotes.
+#[derive(Debug, PartialEq, Eq)]
+pub struct ErrorReport {
+    pub message: String,
+    /// Where the echo request was sent.
+    pub dest: IpAddr,
+    pub ident: u16,
+    pub seq: u16,
+}
+
+/// Parses an ICMP error that quotes one of our echo requests, as a raw
+/// socket receives it: with the IP header for IPv4, without for IPv6.
+pub fn parse_icmp_error(buf: &[u8], v6: bool) -> Option<ErrorReport> {
+    let icmp = if v6 {
+        buf
+    } else {
+        let first = *buf.first()?;
+        if first >> 4 != 4 || buf.len() < 20 || buf[9] != 1 {
+            return None;
+        }
+        buf.get(((first & 0x0f) as usize) * 4..)?
+    };
+    let message = error_message(v6, *icmp.first()?, *icmp.get(1)?)?;
+    // The quoted packet starts after the 8 byte ICMP header.
+    let inner = icmp.get(HEADER_LEN..)?;
+    let (dest, echo) = if v6 {
+        // A fixed IPv6 header with ICMPv6 as the next header.
+        if inner.len() < 40 || inner[0] >> 4 != 6 || inner[6] != 58 {
+            return None;
+        }
+        let dest: [u8; 16] = inner[24..40].try_into().ok()?;
+        (IpAddr::from(dest), &inner[40..])
+    } else {
+        let first = *inner.first()?;
+        if first >> 4 != 4 || inner.len() < 20 || inner[9] != 1 {
+            return None;
+        }
+        let dest: [u8; 4] = inner[16..20].try_into().ok()?;
+        (
+            IpAddr::from(dest),
+            inner.get(((first & 0x0f) as usize) * 4..)?,
+        )
+    };
+    let want = if v6 { ECHO_REQUEST_V6 } else { ECHO_REQUEST_V4 };
+    if echo.len() < HEADER_LEN || echo[0] != want {
+        return None;
+    }
+    Some(ErrorReport {
+        message,
+        dest,
+        ident: u16::from_be_bytes([echo[4], echo[5]]),
+        seq: u16::from_be_bytes([echo[6], echo[7]]),
+    })
+}
+
+const SO_EE_ORIGIN_ICMP: u8 = 2;
+const SO_EE_ORIGIN_ICMP6: u8 = 3;
+/// Size of struct sock_extended_err, which the offender's address follows.
+const EXTENDED_ERR_LEN: usize = 16;
+
+/// An ICMP error from the socket error queue (IP_RECVERR): its type, code
+/// and the address that sent it.
+#[derive(Debug, PartialEq, Eq)]
+pub struct QueuedError {
+    pub typ: u8,
+    pub code: u8,
+    pub from: IpAddr,
+}
+
+/// Parses the data of an IP_RECVERR or IPV6_RECVERR control message, a
+/// struct sock_extended_err followed by the offender's sockaddr. Errors
+/// that didn't come from an ICMP message, like a local EMSGSIZE, give None.
+pub fn parse_extended_err(data: &[u8]) -> Option<QueuedError> {
+    let origin = *data.get(4)?;
+    if origin != SO_EE_ORIGIN_ICMP && origin != SO_EE_ORIGIN_ICMP6 {
+        return None;
+    }
+    let (typ, code) = (*data.get(5)?, *data.get(6)?);
+    let addr = data.get(EXTENDED_ERR_LEN..)?;
+    let family = u16::from_ne_bytes([*addr.first()?, *addr.get(1)?]);
+    let from = match family as libc::c_int {
+        libc::AF_INET => {
+            let ip: [u8; 4] = addr.get(4..8)?.try_into().ok()?;
+            IpAddr::from(ip)
+        }
+        libc::AF_INET6 => {
+            let ip: [u8; 16] = addr.get(8..24)?.try_into().ok()?;
+            IpAddr::from(ip)
+        }
+        _ => return None,
+    };
+    Some(QueuedError { typ, code, from })
+}
+
+fn sockaddr_ip(sa: &libc::sockaddr_storage) -> Option<IpAddr> {
+    match sa.ss_family as libc::c_int {
+        libc::AF_INET => {
+            // SAFETY: the family says this is a sockaddr_in, which fits in
+            // sockaddr_storage.
+            let sin = unsafe { &*(sa as *const _ as *const libc::sockaddr_in) };
+            Some(IpAddr::from(
+                u32::from_be(sin.sin_addr.s_addr).to_be_bytes(),
+            ))
+        }
+        libc::AF_INET6 => {
+            // SAFETY: as above, for sockaddr_in6.
+            let sin6 = unsafe { &*(sa as *const _ as *const libc::sockaddr_in6) };
+            Some(IpAddr::from(sin6.sin6_addr.s6_addr))
+        }
+        _ => None,
+    }
+}
+
+/// Reads one message from the socket's error queue. Returns the echo
+/// request it is about (as the kernel quotes it), where that was sent, and
+/// the error, or None when the queue is empty.
+fn recv_error_queue(sock: &Socket) -> Option<(Vec<u8>, Option<IpAddr>, Option<QueuedError>)> {
+    let mut data = [0u8; 576];
+    // Room for the extended error and an IPv6 sockaddr, 8 byte aligned.
+    let mut control = [0u64; 64];
+    // SAFETY: an all-zero sockaddr_storage and msghdr are valid.
+    let mut name: libc::sockaddr_storage = unsafe { std::mem::zeroed() };
+    let mut iov = libc::iovec {
+        iov_base: data.as_mut_ptr().cast(),
+        iov_len: data.len(),
+    };
+    let mut msg: libc::msghdr = unsafe { std::mem::zeroed() };
+    msg.msg_name = (&mut name as *mut libc::sockaddr_storage).cast();
+    msg.msg_namelen = std::mem::size_of::<libc::sockaddr_storage>() as libc::socklen_t;
+    msg.msg_iov = &mut iov;
+    msg.msg_iovlen = 1;
+    msg.msg_control = control.as_mut_ptr().cast();
+    msg.msg_controllen = std::mem::size_of_val(&control) as _;
+    // SAFETY: msg points at buffers that live for the call.
+    let n = unsafe {
+        libc::recvmsg(
+            sock.as_raw_fd(),
+            &mut msg,
+            libc::MSG_ERRQUEUE | libc::MSG_DONTWAIT,
+        )
+    };
+    if n < 0 {
+        return None;
+    }
+    let mut err = None;
+    // SAFETY: the control buffer was filled in by recvmsg, and the CMSG
+    // macros keep within msg_controllen.
+    unsafe {
+        let mut cmsg = libc::CMSG_FIRSTHDR(&msg);
+        while !cmsg.is_null() {
+            let c = &*cmsg;
+            if (c.cmsg_level == libc::IPPROTO_IP && c.cmsg_type == libc::IP_RECVERR)
+                || (c.cmsg_level == libc::IPPROTO_IPV6 && c.cmsg_type == libc::IPV6_RECVERR)
+            {
+                let start = libc::CMSG_DATA(cmsg);
+                let len = c.cmsg_len as usize - (start as usize - cmsg as usize);
+                err = parse_extended_err(std::slice::from_raw_parts(start, len));
+            }
+            cmsg = libc::CMSG_NXTHDR(&msg, cmsg);
+        }
+    }
+    let n = (n as usize).min(data.len());
+    Some((data[..n].to_vec(), sockaddr_ip(&name), err))
 }
 
 /// Socket and packet options from the command line.
@@ -267,6 +504,16 @@ fn open_socket(v6: bool, opts: &Options, notes: &mut Vec<String>) -> Result<Icmp
     sock.set_nonblocking(true)?;
     let _ = sock.set_recv_buffer_size(1 << 20);
     apply_options(&sock, v6, opts)?;
+    // Datagram sockets only hear about ICMP errors through the error queue.
+    // Raw sockets get the error messages themselves, like replies.
+    if !raw {
+        let res = if v6 {
+            setsockopt_int(&sock, libc::IPPROTO_IPV6, libc::IPV6_RECVERR, 1)
+        } else {
+            setsockopt_int(&sock, libc::IPPROTO_IP, libc::IP_RECVERR, 1)
+        };
+        res.map_err(|e| anyhow!("cannot ask for ICMP errors on the {family} socket: {e}"))?;
+    }
     Ok(IcmpSocket { sock, v6, raw })
 }
 
@@ -301,10 +548,54 @@ impl IcmpTransport {
         })
     }
 
+    /// Turns the datagram socket's queued ICMP errors into replies that
+    /// carry the error.
+    fn drain_errors(sock: &IcmpSocket, out: &mut Vec<Reply>) {
+        while let Some((data, dest, err)) = recv_error_queue(&sock.sock) {
+            let (Some(dest), Some(err)) = (dest, err) else {
+                continue;
+            };
+            let want = if sock.v6 {
+                ECHO_REQUEST_V6
+            } else {
+                ECHO_REQUEST_V4
+            };
+            if data.len() < HEADER_LEN || data[0] != want {
+                continue;
+            }
+            let Some(message) = error_message(sock.v6, err.typ, err.code) else {
+                continue;
+            };
+            out.push(Reply {
+                from: dest,
+                seq: Some(u16::from_be_bytes([data[6], data[7]])),
+                bytes: 0,
+                mac: None,
+                at: Instant::now(),
+                icmp_error: Some(IcmpError {
+                    from: err.from,
+                    message,
+                    v6: sock.v6,
+                }),
+            });
+        }
+    }
+
     fn drain(sock: &IcmpSocket, ident: u16, buf: &mut [MaybeUninit<u8>], out: &mut Vec<Reply>) {
+        if !sock.raw {
+            Self::drain_errors(sock, out);
+        }
+        // A queued ICMP error also sets the socket error, which the next
+        // read returns once. Read on past it, but not forever.
+        let mut errors = 0;
         loop {
             let (n, from) = match sock.sock.recv_from(buf) {
                 Ok(r) => r,
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => return,
+                Err(_) if errors < 8 => {
+                    errors += 1;
+                    continue;
+                }
                 Err(_) => return,
             };
             let at = Instant::now();
@@ -315,6 +606,24 @@ impl IcmpTransport {
             };
             let ip_header = sock.raw && !sock.v6;
             let Some(reply) = parse_echo_reply(data, sock.v6, ip_header) else {
+                // Raw sockets see ICMP errors as packets. Keep the ones about
+                // our own echo requests.
+                if let Some(e) = parse_icmp_error(data, sock.v6).filter(|_| sock.raw)
+                    && e.ident == ident
+                {
+                    out.push(Reply {
+                        from: e.dest,
+                        seq: Some(e.seq),
+                        bytes: 0,
+                        mac: None,
+                        at,
+                        icmp_error: Some(IcmpError {
+                            from: from.ip(),
+                            message: e.message,
+                            v6: sock.v6,
+                        }),
+                    });
+                }
                 continue;
             };
             // Datagram sockets get their id from the kernel and only see their own replies.
@@ -327,6 +636,7 @@ impl IcmpTransport {
                 bytes: reply.len,
                 mac: None,
                 at,
+                icmp_error: None,
             });
         }
     }
@@ -377,6 +687,7 @@ impl Transport for IcmpTransport {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::net::Ipv6Addr;
 
     #[test]
     fn checksum_rfc1071_example() {
@@ -573,6 +884,159 @@ mod tests {
         assert_eq!(sock.ttl_v4().unwrap(), 9);
     }
 
+    /// An IPv4 ICMP error as a raw socket gets it: IP header, the error's
+    /// ICMP header, then the quoted IP header and echo request.
+    fn error_packet_v4(typ: u8, code: u8, dest: [u8; 4], ident: u16, seq: u16) -> Vec<u8> {
+        let mut pkt = vec![
+            0x45, 0, 0, 0, 0, 0, 0, 0, 64, 1, 0, 0, 198, 51, 100, 1, 198, 51, 100, 1,
+        ];
+        pkt.extend_from_slice(&[typ, code, 0, 0, 0, 0, 0, 0]);
+        let mut inner = vec![0x45, 0, 0, 84, 0, 0, 0, 0, 64, 1, 0, 0, 198, 51, 100, 1];
+        inner.extend_from_slice(&dest);
+        pkt.extend_from_slice(&inner);
+        pkt.extend_from_slice(&echo_request(false, ident, seq, 0));
+        pkt
+    }
+
+    fn error_packet_v6(typ: u8, code: u8, dest: Ipv6Addr, ident: u16, seq: u16) -> Vec<u8> {
+        let mut pkt = vec![typ, code, 0, 0, 0, 0, 0, 0];
+        let mut inner = vec![0x60, 0, 0, 0, 0, 16, 58, 64];
+        inner.extend_from_slice(&"2001:db8::1".parse::<Ipv6Addr>().unwrap().octets());
+        inner.extend_from_slice(&dest.octets());
+        pkt.extend_from_slice(&inner);
+        pkt.extend_from_slice(&echo_request(true, ident, seq, 0));
+        pkt
+    }
+
+    #[test]
+    fn error_messages_like_fping() {
+        let m = |v6, t, c| error_message(v6, t, c).unwrap();
+        assert_eq!(m(false, 3, 0), "ICMP Network Unreachable");
+        assert_eq!(m(false, 3, 1), "ICMP Host Unreachable");
+        assert_eq!(m(false, 3, 4), "ICMP Unreachable (Fragmentation Needed)");
+        assert_eq!(
+            m(false, 3, 13),
+            "ICMP Unreachable (Communication Administratively Prohibited)"
+        );
+        assert_eq!(m(false, 3, 16), "ICMP Unreachable (Invalid Code)");
+        assert_eq!(m(false, 11, 0), "ICMP Time Exceeded");
+        assert_eq!(m(false, 12, 0), "ICMP Parameter Problem");
+        assert_eq!(m(false, 4, 0), "ICMP Source Quench");
+        assert_eq!(m(false, 5, 1), "ICMP Redirect");
+        assert_eq!(
+            m(true, 1, 3),
+            "ICMPv6 Destination Unreachable (Address Unreachable)"
+        );
+        assert_eq!(m(true, 1, 9), "ICMPv6 Destination Unreachable (Code 9)");
+        assert_eq!(m(true, 2, 0), "ICMPv6 Packet Too Big");
+        assert_eq!(
+            m(true, 3, 0),
+            "ICMPv6 Time Exceeded (Hop Limit Exceeded in Transit)"
+        );
+        assert_eq!(
+            m(true, 4, 1),
+            "ICMPv6 Parameter Problem (Unrecognized Next Header)"
+        );
+        // Replies, requests and other types aren't errors.
+        for (v6, t) in [
+            (false, 0),
+            (false, 8),
+            (false, 13),
+            (true, 128),
+            (true, 129),
+            (true, 135),
+        ] {
+            assert_eq!(error_message(v6, t, 0), None, "{v6} {t}");
+        }
+    }
+
+    #[test]
+    fn parse_error_v4() {
+        let pkt = error_packet_v4(3, 1, [198, 51, 100, 7], 0x1234, 9);
+        assert_eq!(
+            parse_icmp_error(&pkt, false),
+            Some(ErrorReport {
+                message: "ICMP Host Unreachable".into(),
+                dest: "198.51.100.7".parse().unwrap(),
+                ident: 0x1234,
+                seq: 9,
+            })
+        );
+        // Cut short anywhere, or quoting something other than an echo
+        // request, it is not ours.
+        for n in 0..pkt.len() {
+            assert_eq!(parse_icmp_error(&pkt[..n], false), None, "{n}");
+        }
+        let mut other = pkt.clone();
+        other[48] = 0;
+        assert_eq!(parse_icmp_error(&other, false), None);
+        // An echo reply isn't an error.
+        let mut reply = pkt.clone();
+        reply[20] = 0;
+        assert_eq!(parse_icmp_error(&reply, false), None);
+    }
+
+    #[test]
+    fn parse_error_v6() {
+        let dest: Ipv6Addr = "2001:db8::7".parse().unwrap();
+        let pkt = error_packet_v6(1, 3, dest, 7, 65535);
+        let e = parse_icmp_error(&pkt, true).unwrap();
+        assert_eq!(
+            e.message,
+            "ICMPv6 Destination Unreachable (Address Unreachable)"
+        );
+        assert_eq!((e.dest, e.ident, e.seq), (IpAddr::V6(dest), 7, 65535));
+        for n in 0..pkt.len() {
+            assert_eq!(parse_icmp_error(&pkt[..n], true), None, "{n}");
+        }
+        // A quoted packet with an extension header first isn't read.
+        let mut ext = pkt.clone();
+        ext[8 + 6] = 0;
+        assert_eq!(parse_icmp_error(&ext, true), None);
+    }
+
+    /// sock_extended_err as the kernel lays it out, then the offender.
+    fn extended_err(origin: u8, typ: u8, code: u8, offender: &[u8]) -> Vec<u8> {
+        let mut d = (libc::EHOSTUNREACH as u32).to_ne_bytes().to_vec();
+        d.extend_from_slice(&[origin, typ, code, 0]);
+        d.extend_from_slice(&[0; 8]);
+        d.extend_from_slice(offender);
+        d
+    }
+
+    #[test]
+    fn parse_queued_errors() {
+        let mut sin = (libc::AF_INET as u16).to_ne_bytes().to_vec();
+        sin.extend_from_slice(&[0, 0, 198, 51, 100, 1, 0, 0, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(
+            parse_extended_err(&extended_err(SO_EE_ORIGIN_ICMP, 3, 1, &sin)),
+            Some(QueuedError {
+                typ: 3,
+                code: 1,
+                from: "198.51.100.1".parse().unwrap(),
+            })
+        );
+        let mut sin6 = (libc::AF_INET6 as u16).to_ne_bytes().to_vec();
+        sin6.extend_from_slice(&[0; 6]);
+        sin6.extend_from_slice(&"2001:db8::1".parse::<Ipv6Addr>().unwrap().octets());
+        sin6.extend_from_slice(&[0; 4]);
+        let e = parse_extended_err(&extended_err(SO_EE_ORIGIN_ICMP6, 1, 3, &sin6)).unwrap();
+        assert_eq!(e.from, "2001:db8::1".parse::<IpAddr>().unwrap());
+        assert_eq!((e.typ, e.code), (1, 3));
+        // A local error, like EMSGSIZE, has no ICMP message behind it.
+        assert_eq!(parse_extended_err(&extended_err(1, 0, 0, &sin)), None);
+        // No offender address, or a cut short one.
+        let unspec = [0u8; 16];
+        assert_eq!(
+            parse_extended_err(&extended_err(SO_EE_ORIGIN_ICMP, 3, 1, &unspec)),
+            None
+        );
+        let full = extended_err(SO_EE_ORIGIN_ICMP, 3, 1, &sin);
+        for n in 0..EXTENDED_ERR_LEN + 8 {
+            assert_eq!(parse_extended_err(&full[..n]), None, "{n}");
+        }
+    }
+
     #[test]
     fn parse_reply_v6() {
         let pkt = [129, 0, 0, 0, 0, 1, 0, 2];
@@ -660,6 +1124,18 @@ mod props {
             buf.extend_from_slice(&icmp);
             let r = parse_echo_reply(&buf, false, true).unwrap();
             prop_assert_eq!((r.ident, r.seq, r.len), (ident, seq, HEADER_LEN + len));
+        }
+
+        /// Whatever an ICMP error quotes, parsing it returns instead of panicking.
+        #[test]
+        fn error_parsers_never_panic(
+            buf in prop::collection::vec(any::<u8>(), 0..128),
+            v6 in any::<bool>(),
+        ) {
+            if let Some(e) = parse_icmp_error(&buf, v6) {
+                prop_assert_eq!(e.dest.is_ipv6(), v6);
+            }
+            let _ = parse_extended_err(&buf);
         }
 
         /// Whatever arrives on the socket, the parser returns instead of panicking,

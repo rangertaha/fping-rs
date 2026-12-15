@@ -25,6 +25,18 @@ $ echo $?
 1
 ```
 
+When a router, or the local host, answers a ping with an ICMP error like host unreachable, the error is printed to stderr the way fping prints it, and the ping still waits out its timeout. IPv6 errors are printed the same way. `-q` hides these lines and `-s` counts them as "other ICMP received". This one was run in a network namespace where nothing answers ARP for 198.51.100.7:
+
+```
+$ fping-rs -c 2 -t 1500 198.51.100.7
+ICMP Host Unreachable from 198.51.100.1 for ICMP Echo sent to 198.51.100.7
+ICMP Host Unreachable from 198.51.100.1 for ICMP Echo sent to 198.51.100.7
+198.51.100.7 : [0], timed out (NaN avg, 100% loss)
+198.51.100.7 : [1], timed out (NaN avg, 100% loss)
+
+198.51.100.7 : xmt/rcv/%loss = 2/0/100%
+```
+
 `-a` and `-u` print only the alive or unreachable names, one per line. In count mode they hide the per-ping lines instead, like fping.
 
 ```
@@ -62,6 +74,7 @@ $ fping-rs --json -c 2 -p 100 127.0.0.1
   "summary": {
     "alive": 1,
     "elapsed_ms": 101.34,
+    "other_icmp": 0,
     "received": 2,
     "rtt_ms": {
       "avg": 0.009,

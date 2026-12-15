@@ -478,6 +478,10 @@ fn probe<T: Transport>(
                         strip_os_error(&error)
                     )
                 }
+                // Every mode but -q and -Q shows them, like fping.
+                Event::IcmpError(e) if !cli.quiet() => {
+                    errln!("{}", output::icmp_error_line(&e, &h.name))
+                }
                 _ => {}
             }
         },

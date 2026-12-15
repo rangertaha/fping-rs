@@ -144,7 +144,8 @@ The same count mode run with each tool:
 Differences on purpose:
 
 * Invalid arguments exit with 3 and a short error. fping prints its usage and exits with 1. That includes options that can't go together, like `-l` with `-c`, `-a` with `-u` and `-d` with `-n`.
-* The `-s` block says "ICMP Echo requests sent" and "replies received", has no "other ICMP received" line, and shows `-` instead of 0 when there were no replies.
+* The `-s` block says "ICMP Echo requests sent" and "replies received", and shows `-` instead of 0 when there were no replies.
+* ICMPv6 errors are printed like ICMP ones, for example "ICMPv6 Destination Unreachable (Address Unreachable) from 2001:db8::1 for ICMPv6 Echo Request sent to 2001:db8::7". fping 5.1 prints nothing for them.
 * `-g` and ranges are limited to 1048576 addresses. fping will expand a /8.
 * fping-rs prints a note on stderr when it falls back to raw sockets.
 * In loop mode fping 5.1 still prints the per-ping lines with `-q` or `-x`. fping-rs hides them, as fping's man page describes.

@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- ICMP errors about a ping, like host unreachable, are printed to stderr like
+  fping does, from ping sockets (through IP_RECVERR) and raw sockets, for IPv4
+  and IPv6. `-q` hides them.
+- `-s` counts them on an "other ICMP received" line, and `--json` as
+  `other_icmp` in the summary.
+
 ## [0.1.0] - 2026-12-12
 
 ### Added

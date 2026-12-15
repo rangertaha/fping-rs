@@ -33,6 +33,57 @@ fn matches_fping() {
     );
 }
 
+/// fping and fping-rs next to a veth pair with nothing on the far end, so
+/// every ping to 198.51.100.7 gets an ICMP host unreachable from the kernel.
+/// Returns exit code, stdout and stderr.
+fn icmp_error_run(tool: &str, args: &[&str]) -> (Option<i32>, String, String) {
+    let script = r#"
+        ip link set lo up
+        ip link add v0 type veth peer name v1 && ip link set v1 up
+        ip addr add 198.51.100.1/24 dev v0 && ip link set v0 up
+        echo 1 > /proc/sys/net/ipv4/neigh/v0/mcast_solicit
+        echo 100 > /proc/sys/net/ipv4/neigh/v0/retrans_time_ms
+        echo "0 0" > /proc/sys/net/ipv4/ping_group_range
+        tool=$1; shift
+        exec "$tool" "$@"
+    "#;
+    let o = Command::new("unshare")
+        .args(["-rn", "sh", "-c", script, "sh", tool])
+        .args(args)
+        .output()
+        .unwrap();
+    (
+        o.status.code(),
+        String::from_utf8_lossy(&o.stdout).into_owned(),
+        String::from_utf8_lossy(&o.stderr).into_owned(),
+    )
+}
+
+/// ICMP errors are printed as fping prints them, in the same modes. fping
+/// reads them from a raw socket, fping-rs here from a ping socket's error
+/// queue.
+#[test]
+#[ignore = "needs fping and unprivileged user namespaces; run with --ignored"]
+fn icmp_errors_match_fping() {
+    if !have_fping() {
+        eprintln!("skipping: fping is not installed");
+        return;
+    }
+    for args in [
+        "-c 2 -p 300 -t 1500 198.51.100.7",
+        "-r 1 -t 1000 198.51.100.7 127.0.0.1",
+        "-a -r 0 -t 1000 198.51.100.7",
+        "-u -r 0 -t 1000 198.51.100.7",
+        "-q -c 1 -t 1000 198.51.100.7",
+        "-C 1 -t 1000 198.51.100.7",
+    ] {
+        let args: Vec<&str> = args.split_whitespace().collect();
+        let want = icmp_error_run("fping", &args);
+        let got = icmp_error_run(env!("CARGO_BIN_EXE_fping-rs"), &args);
+        assert_eq!(got, want, "{args:?}");
+    }
+}
+
 /// Every case counts, so a fake fping that never matches must fail the run.
 #[test]
 #[ignore = "needs unprivileged user namespaces; run with --ignored"]
