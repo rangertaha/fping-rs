@@ -163,12 +163,18 @@ fn generate_cidr_and_ranges() {
     assert_eq!(o.status.code(), Some(0));
 }
 
+/// A temp dir for one test. Tests run in parallel in one process, so each
+/// needs its own name.
+fn test_dir(test: &str) -> std::path::PathBuf {
+    std::env::temp_dir().join(format!("fping-rs-{test}-{}", std::process::id()))
+}
+
 #[test]
 fn targets_from_file_and_stdin() {
     if !icmp_ok() {
         return;
     }
-    let dir = std::env::temp_dir().join(format!("fping-rs-test-{}", std::process::id()));
+    let dir = test_dir("file");
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("hosts.txt");
     std::fs::write(&path, "# loopback\n127.0.0.1\n\n127.0.0.2  # second\n").unwrap();
@@ -396,7 +402,7 @@ fn bad_target_specs_exit_3() {
 
 #[test]
 fn empty_target_file_exit_3() {
-    let dir = std::env::temp_dir().join(format!("fping-rs-empty-{}", std::process::id()));
+    let dir = test_dir("empty");
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("hosts.txt");
     std::fs::write(&path, "# nothing here\n\n").unwrap();
@@ -430,7 +436,7 @@ fn unreadable_file_exit_4() {
 #[test]
 fn file_name_not_utf8() {
     use std::os::unix::ffi::OsStrExt;
-    let dir = std::env::temp_dir().join(format!("fping-rs-test-{}", std::process::id()));
+    let dir = test_dir("utf8");
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join(std::ffi::OsStr::from_bytes(b"hosts-\xff"));
     std::fs::write(&path, "10.0.0.9-10.0.0.1\n").unwrap();
