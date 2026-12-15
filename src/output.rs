@@ -3,7 +3,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use crate::arp::format_mac;
-use crate::engine::{Host, Split, Totals};
+use crate::engine::{Host, IcmpError, Split, Totals};
 
 /// Milliseconds with about three significant digits, as fping prints them:
 /// 0.024, 1.46, 40.1, 120.
@@ -43,6 +43,16 @@ pub fn alive_line(name: &str, bare: bool, mac: Option<&[u8; 6]>, rtt: Option<Dur
 
 pub fn unreachable_line(name: &str) -> String {
     format!("{name} is unreachable")
+}
+
+/// fping's warning for an ICMP error about a ping to `name`.
+pub fn icmp_error_line(e: &IcmpError, name: &str) -> String {
+    let echo = if e.v6 {
+        "ICMPv6 Echo Request"
+    } else {
+        "ICMP Echo"
+    };
+    format!("{} from {} for {echo} sent to {name}", e.message, e.from)
 }
 
 pub fn reply_line(
@@ -229,8 +239,11 @@ pub fn stats(c: &Counts, t: &Totals, probe: &str) -> String {
         format!("{:>8} timeouts (waiting for response)", t.timeouts),
         format!("{:>8} {probe} requests sent", t.sent),
         format!("{:>8} {probe} replies received", t.received),
-        String::new(),
     ];
+    if probe != "ARP" {
+        lines.push(format!("{:>8} other ICMP received", t.other_icmp));
+    }
+    lines.push(String::new());
     let rtt = |d: Option<Duration>| d.map(ms).unwrap_or_else(|| "-".into());
     // Same widths as fping, which doesn't line these up with the counts,
     // and a blank line at the end.
@@ -278,6 +291,7 @@ pub fn summary_json(c: &Counts, t: &Totals) -> Value {
         "sent": t.sent,
         "received": t.received,
         "timeouts": t.timeouts,
+        "other_icmp": t.other_icmp,
         "rtt_ms": {"min": ms_f(t.min), "avg": ms_f(avg), "max": ms_f(t.max)},
         "elapsed_ms": ms_f(Some(t.elapsed)),
     })
@@ -436,6 +450,24 @@ mod tests {
             "a is alive [02:00:00:00:00:01] (1.50 ms)"
         );
         assert_eq!(unreachable_line("b"), "b is unreachable");
+        let e = IcmpError {
+            from: "198.51.100.1".parse().unwrap(),
+            message: "ICMP Host Unreachable".into(),
+            v6: false,
+        };
+        assert_eq!(
+            icmp_error_line(&e, "b"),
+            "ICMP Host Unreachable from 198.51.100.1 for ICMP Echo sent to b"
+        );
+        let e = IcmpError {
+            from: "2001:db8::1".parse().unwrap(),
+            message: "ICMPv6 Packet Too Big".into(),
+            v6: true,
+        };
+        assert_eq!(
+            icmp_error_line(&e, "b"),
+            "ICMPv6 Packet Too Big from 2001:db8::1 for ICMPv6 Echo Request sent to b"
+        );
     }
 
     #[test]
@@ -523,6 +555,7 @@ mod tests {
             sent: 3,
             received: 2,
             timeouts: 1,
+            other_icmp: 2,
             min: Some(Duration::from_micros(10)),
             max: Some(Duration::from_micros(30)),
             sum: Duration::from_micros(40),
@@ -531,6 +564,7 @@ mod tests {
         let v = summary_json(&c, &t);
         assert_eq!(v["unknown"], 1);
         assert_eq!(v["timeouts"], 1);
+        assert_eq!(v["other_icmp"], 2);
         assert_eq!(v["rtt_ms"]["min"], 0.01);
         assert_eq!(v["rtt_ms"]["avg"], 0.02);
         assert_eq!(v["rtt_ms"]["max"], 0.03);
@@ -586,6 +620,12 @@ mod tests {
         let s = stats(&c, &t, "ICMP Echo");
         assert!(s.contains("       2 targets"));
         assert!(s.contains("       4 ICMP Echo requests sent"));
+        assert!(
+            s.contains("       1 ICMP Echo replies received\n       0 other ICMP received\n\n"),
+            "{s}"
+        );
+        // ARP mode has no ICMP to count.
+        assert!(!stats(&c, &t, "ARP").contains("other ICMP"));
         assert!(s.contains("\n - ms (min round trip time)\n"), "{s}");
         assert!(
             s.ends_with("\n        0.000 sec (elapsed real time)\n"),

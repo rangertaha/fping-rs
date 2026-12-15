@@ -1,5 +1,6 @@
 use std::io::{BufRead, Read};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, ToSocketAddrs};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::UsageError;
 
@@ -180,6 +181,57 @@ pub fn read_list(mut reader: impl BufRead, max: usize) -> std::io::Result<Vec<St
     Ok(out)
 }
 
+/// Most name lookups run at once.
+pub const LOOKUP_THREADS: usize = 16;
+
+/// Calls `f` on each item from up to `threads` threads and returns the
+/// results in the order of the items, so slow DNS lookups overlap but the
+/// output keeps the order the targets were given in. Runs on the calling
+/// thread if no thread can be started.
+pub fn par_map<T: Sync, R: Send>(
+    items: &[T],
+    threads: usize,
+    f: impl Fn(&T) -> R + Sync,
+) -> Vec<R> {
+    let threads = threads.min(items.len());
+    if threads <= 1 {
+        return items.iter().map(f).collect();
+    }
+    let next = AtomicUsize::new(0);
+    // Each worker takes the next item until none are left.
+    let work = || {
+        let mut done = Vec::new();
+        loop {
+            let i = next.fetch_add(1, Ordering::Relaxed);
+            let Some(item) = items.get(i) else {
+                return done;
+            };
+            done.push((i, f(item)));
+        }
+    };
+    let mut out: Vec<Option<R>> = items.iter().map(|_| None).collect();
+    std::thread::scope(|s| {
+        let workers: Vec<_> = (0..threads)
+            .map_while(|_| std::thread::Builder::new().spawn_scoped(s, work).ok())
+            .collect();
+        let mut done = if workers.is_empty() {
+            work()
+        } else {
+            Vec::new()
+        };
+        for w in workers {
+            // A panic in `f` is passed on, as it would be without threads.
+            done.extend(w.join().unwrap_or_else(|e| std::panic::resume_unwind(e)));
+        }
+        for (i, r) in done {
+            out[i] = Some(r);
+        }
+    });
+    out.into_iter()
+        .map(|r| r.expect("every item was mapped"))
+        .collect()
+}
+
 /// Resolves a host name or address literal to one address and IPv6 scope id.
 pub fn resolve(name: &str, family: Family) -> Result<(IpAddr, u32), String> {
     resolve_all(name, family).map(|list| list[0])
@@ -253,9 +305,54 @@ pub fn reverse(addr: IpAddr, scope: u32) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::{Duration, Instant};
 
     fn v4(s: &str) -> IpAddr {
         s.parse().unwrap()
+    }
+
+    #[test]
+    fn par_map_keeps_order() {
+        let items: Vec<u32> = (0..1000).collect();
+        for threads in [0, 1, 4, 16, 2000] {
+            let got = par_map(&items, threads, |i| i * 2);
+            assert_eq!(
+                got,
+                items.iter().map(|i| i * 2).collect::<Vec<_>>(),
+                "{threads}"
+            );
+        }
+        assert!(par_map(&[] as &[u32], 16, |i| *i).is_empty());
+    }
+
+    /// Slow lookups overlap: 16 that take 100 ms each finish in well under
+    /// the 1.6 s they would take one after another.
+    #[test]
+    fn par_map_overlaps_slow_calls() {
+        let items: Vec<u32> = (0..16).collect();
+        let start = Instant::now();
+        let got = par_map(&items, LOOKUP_THREADS, |i| {
+            std::thread::sleep(Duration::from_millis(100));
+            *i
+        });
+        assert_eq!(got, items);
+        assert!(
+            start.elapsed() < Duration::from_millis(800),
+            "{:?}",
+            start.elapsed()
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "lookup 7 failed")]
+    fn par_map_passes_on_panics() {
+        let items: Vec<u32> = (0..20).collect();
+        par_map(&items, 4, |&i| {
+            if i == 7 {
+                panic!("lookup {i} failed");
+            }
+            i
+        });
     }
 
     #[test]
@@ -502,6 +599,19 @@ mod props {
 
     proptest! {
         #![proptest_config(ProptestConfig::with_cases(64))]
+
+        /// Whatever the number of items and threads, every item is mapped
+        /// once and the results come back in order.
+        #[test]
+        fn par_map_matches_map(items in prop::collection::vec(any::<u16>(), 0..300), threads in 0usize..40) {
+            let calls = AtomicUsize::new(0);
+            let got = par_map(&items, threads, |&i| {
+                calls.fetch_add(1, Ordering::Relaxed);
+                u32::from(i) + 1
+            });
+            prop_assert_eq!(calls.load(Ordering::Relaxed), items.len());
+            prop_assert_eq!(got, items.iter().map(|&i| u32::from(i) + 1).collect::<Vec<_>>());
+        }
 
         /// Every host address of the block, in order, without the network and
         /// broadcast addresses unless the block is a /31 or /32.

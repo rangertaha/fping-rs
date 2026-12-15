@@ -13,7 +13,7 @@ $ fping-rs -e -g 127.0.0.0/30
 127.0.0.2 is alive (0.010 ms)
 ```
 
-Ranges can be written as `127.0.0.1-127.0.0.9`, `127.0.0.1-9`, or with `-g 127.0.0.1 127.0.0.9`. Use `-f FILE` (or `-f -`) to read targets one per line. With no targets and stdin not a terminal, targets are read from stdin.
+Ranges can be written as `127.0.0.1-127.0.0.9`, `127.0.0.1-9`, or with `-g 127.0.0.1 127.0.0.9`. Use `-f FILE` (or `-f -`) to read targets one per line. With no targets and stdin not a terminal, targets are read from stdin. Names, and the reverse names for `-n` and `-d`, are looked up 16 at a time, so a long list of names starts faster; the output keeps the order the targets were given in.
 
 Unreachable hosts are printed after the retries run out. This one was run in a network namespace where 192.0.2.0/24 goes nowhere:
 
@@ -23,6 +23,18 @@ $ fping-rs -t 100 -r 1 127.0.0.1 192.0.2.1
 192.0.2.1 is unreachable
 $ echo $?
 1
+```
+
+When a router, or the local host, answers a ping with an ICMP error like host unreachable, the error is printed to stderr the way fping prints it, and the ping still waits out its timeout. IPv6 errors are printed the same way. `-q` hides these lines and `-s` counts them as "other ICMP received". This one was run in a network namespace where nothing answers ARP for 198.51.100.7:
+
+```
+$ fping-rs -c 2 -t 1500 198.51.100.7
+ICMP Host Unreachable from 198.51.100.1 for ICMP Echo sent to 198.51.100.7
+ICMP Host Unreachable from 198.51.100.1 for ICMP Echo sent to 198.51.100.7
+198.51.100.7 : [0], timed out (NaN avg, 100% loss)
+198.51.100.7 : [1], timed out (NaN avg, 100% loss)
+
+198.51.100.7 : xmt/rcv/%loss = 2/0/100%
 ```
 
 `-a` and `-u` print only the alive or unreachable names, one per line. In count mode they hide the per-ping lines instead, like fping.
@@ -62,6 +74,7 @@ $ fping-rs --json -c 2 -p 100 127.0.0.1
   "summary": {
     "alive": 1,
     "elapsed_ms": 101.34,
+    "other_icmp": 0,
     "received": 2,
     "rtt_ms": {
       "avg": 0.009,

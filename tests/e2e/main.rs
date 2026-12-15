@@ -14,6 +14,20 @@ const NETNS_SETUP: &str = "ip link set lo up && \
     ip link add d0 type dummy && ip link set d0 up && \
     ip route add 192.0.2.0/24 dev d0 && exec \"$@\"";
 
+// A veth pair with nothing on the far end. ARP and neighbour discovery for
+// 198.51.100.7 and 2001:db8::7 give up after one try, and the kernel then
+// answers each ping with an ICMP error from 198.51.100.1 or 2001:db8::1.
+// Ping sockets are allowed for the namespace's root.
+const NETNS_VETH: &str = "ip link set lo up && \
+    ip link add v0 type veth peer name v1 && ip link set v1 up && \
+    ip addr add 198.51.100.1/24 dev v0 && ip -6 addr add 2001:db8::1/64 dev v0 nodad && \
+    ip link set v0 up && \
+    for f in ipv4 ipv6; do \
+        echo 1 > /proc/sys/net/$f/neigh/v0/mcast_solicit && \
+        echo 100 > /proc/sys/net/$f/neigh/v0/retrans_time_ms || exit 1; \
+    done && \
+    echo '0 0' > /proc/sys/net/ipv4/ping_group_range && exec \"$@\"";
+
 fn run(args: &[&str]) -> Output {
     Command::new(BIN)
         .args(args)
@@ -145,6 +159,7 @@ fn summary_block() {
        N timeouts (waiting for response)
        N ICMP Echo requests sent
        N ICMP Echo replies received
+       N other ICMP received
 
  N ms (min round trip time)
  N ms (avg round trip time)
@@ -394,4 +409,88 @@ fn testnet_send_error() {
     let o = run_isolated(&["-x", "1", "-r", "0", "127.0.0.1", "10.255.0.1"]).unwrap();
     assert_eq!(o.status.code(), Some(0), "{}", err(&o));
     assert_eq!(errors(&o), "");
+}
+
+/// Runs the binary next to a veth pair (see NETNS_VETH). None if that
+/// isn't possible here.
+fn run_veth(args: &[&str]) -> Option<Output> {
+    let probe = Command::new("unshare")
+        .args(["-rn", "sh", "-c", NETNS_VETH, "sh", "true"])
+        .output()
+        .ok()?;
+    if !probe.status.success() {
+        eprintln!(
+            "skipping: cannot set up a veth pair in a namespace: {}",
+            err(&probe)
+        );
+        return None;
+    }
+    let o = Command::new("unshare")
+        .args(["-rn", "sh", "-c", NETNS_VETH, "sh", BIN])
+        .args(args)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    Some(o)
+}
+
+const UNREACHABLE_V4: &str =
+    "ICMP Host Unreachable from 198.51.100.1 for ICMP Echo sent to 198.51.100.7\n";
+const UNREACHABLE_V6: &str = "ICMPv6 Destination Unreachable (Address Unreachable) \
+    from 2001:db8::1 for ICMPv6 Echo Request sent to 2001:db8::7\n";
+
+/// ICMP errors are printed like fping prints them, on ping sockets (read
+/// from the error queue) and raw sockets (read as packets) alike, and the
+/// pings still time out.
+#[test]
+fn icmp_errors_reported() {
+    for raw in [false, true] {
+        for (target, line) in [
+            ("198.51.100.7", UNREACHABLE_V4),
+            ("2001:db8::7", UNREACHABLE_V6),
+        ] {
+            let mut args = vec!["-c", "2", "-p", "300", "-t", "1500", target];
+            if raw {
+                args.push("--raw");
+            }
+            let Some(o) = run_veth(&args) else {
+                return;
+            };
+            assert_eq!(o.status.code(), Some(1), "{}", err(&o));
+            let e = errors(&o);
+            assert_eq!(e.matches(line).count(), 2, "raw {raw}: {e}");
+            assert!(
+                e.contains(&format!("{target} : xmt/rcv/%loss = 2/0/100%")),
+                "{e}"
+            );
+            let timed_out = out(&o).matches("timed out").count();
+            assert_eq!(timed_out, 2, "{}", out(&o));
+        }
+    }
+}
+
+/// Every try in the default mode gets its error, -q and --json hide them,
+/// and -s counts them.
+#[test]
+fn icmp_errors_by_mode() {
+    let Some(o) = run_veth(&["-r", "1", "-t", "1000", "198.51.100.7", "127.0.0.1"]) else {
+        return;
+    };
+    assert_eq!(o.status.code(), Some(1));
+    assert_eq!(errors(&o), UNREACHABLE_V4.repeat(2));
+    assert_eq!(out(&o), "127.0.0.1 is alive\n198.51.100.7 is unreachable\n");
+
+    let o = run_veth(&["-q", "-c", "1", "-t", "1000", "198.51.100.7"]).unwrap();
+    assert_eq!(errors(&o), "198.51.100.7 : xmt/rcv/%loss = 1/0/100%\n");
+
+    let o = run_veth(&["-u", "-s", "-r", "0", "-t", "1000", "198.51.100.7"]).unwrap();
+    assert_eq!(out(&o), "198.51.100.7\n");
+    let e = errors(&o);
+    assert!(e.starts_with(UNREACHABLE_V4), "{e}");
+    assert!(e.contains("       1 other ICMP received\n"), "{e}");
+
+    let o = run_veth(&["--json", "-r", "0", "-t", "1000", "198.51.100.7"]).unwrap();
+    assert_eq!(errors(&o), "");
+    let v: serde_json::Value = serde_json::from_str(&out(&o)).unwrap();
+    assert_eq!(v["summary"]["other_icmp"], 1, "{v}");
 }

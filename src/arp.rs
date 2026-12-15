@@ -316,6 +316,7 @@ impl Transport for ArpTransport {
                     bytes: n as usize,
                     mac: Some(r.sender_mac),
                     at,
+                    icmp_error: None,
                 });
             }
         }

@@ -81,7 +81,7 @@ $ fping-rs -e -g 127.0.0.0/30
 127.0.0.2 is alive (0.010 ms)
 ```
 
-Ranges can be written as `127.0.0.1-127.0.0.9`, `127.0.0.1-9`, or with `-g 127.0.0.1 127.0.0.9`. Use `-f FILE` (or `-f -`) to read targets one per line. With no targets and stdin not a terminal, targets are read from stdin.
+Ranges can be written as `127.0.0.1-127.0.0.9`, `127.0.0.1-9`, or with `-g 127.0.0.1 127.0.0.9`. Use `-f FILE` (or `-f -`) to read targets one per line. With no targets and stdin not a terminal, targets are read from stdin. Names, and the reverse names for `-n` and `-d`, are looked up 16 at a time, so a long list of names starts faster; the output keeps the order the targets were given in.
 
 Unreachable hosts are printed after the retries run out. This one was run in a network namespace where 192.0.2.0/24 goes nowhere:
 
@@ -91,6 +91,18 @@ $ fping-rs -t 100 -r 1 127.0.0.1 192.0.2.1
 192.0.2.1 is unreachable
 $ echo $?
 1
+```
+
+When a router, or the local host, answers a ping with an ICMP error like host unreachable, the error is printed to stderr the way fping prints it, and the ping still waits out its timeout. IPv6 errors are printed the same way. `-q` hides these lines and `-s` counts them as "other ICMP received". This one was run in a network namespace where nothing answers ARP for 198.51.100.7:
+
+```
+$ fping-rs -c 2 -t 1500 198.51.100.7
+ICMP Host Unreachable from 198.51.100.1 for ICMP Echo sent to 198.51.100.7
+ICMP Host Unreachable from 198.51.100.1 for ICMP Echo sent to 198.51.100.7
+198.51.100.7 : [0], timed out (NaN avg, 100% loss)
+198.51.100.7 : [1], timed out (NaN avg, 100% loss)
+
+198.51.100.7 : xmt/rcv/%loss = 2/0/100%
 ```
 
 `-a` and `-u` print only the alive or unreachable names, one per line. In count mode they hide the per-ping lines instead, like fping.
@@ -130,6 +142,7 @@ $ fping-rs --json -c 2 -p 100 127.0.0.1
   "summary": {
     "alive": 1,
     "elapsed_ms": 101.34,
+    "other_icmp": 0,
     "received": 2,
     "rtt_ms": {
       "avg": 0.009,
@@ -279,7 +292,8 @@ The same count mode run with each tool:
 Differences on purpose:
 
 * Invalid arguments exit with 3 and a short error. fping prints its usage and exits with 1. That includes options that can't go together, like `-l` with `-c`, `-a` with `-u` and `-d` with `-n`.
-* The `-s` block says "ICMP Echo requests sent" and "replies received", has no "other ICMP received" line, and shows `-` instead of 0 when there were no replies.
+* The `-s` block says "ICMP Echo requests sent" and "replies received", and shows `-` instead of 0 when there were no replies.
+* ICMPv6 errors are printed like ICMP ones, for example "ICMPv6 Destination Unreachable (Address Unreachable) from 2001:db8::1 for ICMPv6 Echo Request sent to 2001:db8::7". fping 5.1 prints nothing for them.
 * `-g` and ranges are limited to 1048576 addresses. fping will expand a /8.
 * fping-rs prints a note on stderr when it falls back to raw sockets.
 * In loop mode fping 5.1 still prints the per-ping lines with `-q` or `-x`. fping-rs hides them, as fping's man page describes.
@@ -296,8 +310,6 @@ See [CONTRIBUTING.md](CONTRIBUTING.md). Docs are in `docs/` and published with G
 
 ## TODO
 
-* Report ICMP errors like host unreachable (IP_RECVERR)
-* Resolve names in parallel
 * Test ARP mode on real hardware
 
 ## License

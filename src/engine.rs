@@ -14,6 +14,19 @@ pub struct Reply {
     pub bytes: usize,
     pub mac: Option<[u8; 6]>,
     pub at: Instant,
+    /// Set when this is an ICMP error about the ping sent to `from` with
+    /// `seq`, instead of an answer.
+    pub icmp_error: Option<IcmpError>,
+}
+
+/// An ICMP error about one of our echo requests, such as host unreachable.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IcmpError {
+    /// The router or host that sent it.
+    pub from: IpAddr,
+    /// What it says, as fping words it: "ICMP Host Unreachable".
+    pub message: String,
+    pub v6: bool,
 }
 
 const BURST: usize = 32;
@@ -215,6 +228,8 @@ pub enum Event {
     SendError {
         error: String,
     },
+    /// An ICMP error came back for a ping. The ping still times out.
+    IcmpError(IcmpError),
 }
 
 #[derive(Debug, Default, Clone)]
@@ -222,6 +237,8 @@ pub struct Totals {
     pub sent: u64,
     pub received: u64,
     pub timeouts: u64,
+    /// ICMP errors about our pings.
+    pub other_icmp: u64,
     pub min: Option<Duration>,
     pub max: Option<Duration>,
     pub sum: Duration,
@@ -475,6 +492,19 @@ pub fn run<T: Transport>(
         });
 
         for reply in transport.wait(wait)? {
+            // Like fping, an ICMP error is reported and counted, and the
+            // ping it is about still waits for its timeout.
+            if let Some(error) = reply.icmp_error {
+                let Some(p) = reply.seq.and_then(|seq| probes.get(&seq)) else {
+                    continue;
+                };
+                let h = &hosts[p.host];
+                if same_addr(h.addr, reply.from) {
+                    totals.other_icmp += 1;
+                    on_event(h, Event::IcmpError(error));
+                }
+                continue;
+            }
             let seq = match reply.seq {
                 Some(seq) => seq,
                 None => {
@@ -555,6 +585,8 @@ mod tests {
         queue: VecDeque<Reply>,
         sends: Vec<(IpAddr, u16, Instant)>,
         fail: HashSet<IpAddr>,
+        /// Answer these with an ICMP error from 10.0.0.254 instead.
+        icmp_errors: HashSet<IpAddr>,
     }
 
     impl Fake {
@@ -566,6 +598,7 @@ mod tests {
                 queue: VecDeque::new(),
                 sends: Vec::new(),
                 fail: HashSet::new(),
+                icmp_errors: HashSet::new(),
             }
         }
     }
@@ -580,6 +613,25 @@ mod tests {
                 self.drop_first -= 1;
                 return Ok(());
             }
+            if self.icmp_errors.contains(&addr) {
+                let error = |from: IpAddr, seq: u16| Reply {
+                    from,
+                    seq: Some(seq),
+                    bytes: 0,
+                    mac: None,
+                    at: Instant::now(),
+                    icmp_error: Some(IcmpError {
+                        from: "10.0.0.254".parse().unwrap(),
+                        message: "ICMP Host Unreachable".into(),
+                        v6: false,
+                    }),
+                };
+                self.queue.push_back(error(addr, seq));
+                // Errors about pings we never sent, or sent elsewhere, don't count.
+                self.queue.push_back(error(addr, seq.wrapping_add(1000)));
+                self.queue
+                    .push_back(error("10.9.9.9".parse().unwrap(), seq));
+            }
             if self.alive.contains(&addr) {
                 self.queue.push_back(Reply {
                     from: addr,
@@ -587,6 +639,7 @@ mod tests {
                     bytes: 64,
                     mac: (!self.use_seq).then_some([2, 0, 0, 0, 0, 1]),
                     at: Instant::now(),
+                    icmp_error: None,
                 });
             }
             Ok(())
@@ -642,6 +695,7 @@ mod tests {
                     Event::Reply { .. } => "reply",
                     Event::Timeout { .. } => "timeout",
                     Event::SendError { .. } => "senderror",
+                    Event::IcmpError(_) => "icmperror",
                 };
                 events.push((h.name.clone(), kind.to_string()));
             },
@@ -649,6 +703,28 @@ mod tests {
         )
         .unwrap();
         (totals, events)
+    }
+
+    /// An ICMP error is reported for each ping it is about, and the ping
+    /// still times out, like fping.
+    #[test]
+    fn icmp_errors_reported_and_waited_out() {
+        let mut fake = Fake::new(&["10.0.0.1"]);
+        fake.icmp_errors.insert("10.0.0.2".parse().unwrap());
+        let mut hs = hosts(&["10.0.0.1", "10.0.0.2"]);
+        let (totals, events) = collect(&mut fake, &mut hs, &cfg(None));
+        assert_eq!(names(&events, "icmperror"), vec!["10.0.0.2"; 3]);
+        assert_eq!(names(&events, "unreachable"), vec!["10.0.0.2"]);
+        assert_eq!(totals.other_icmp, 3);
+        assert_eq!(totals.timeouts, 3);
+
+        let mut fake = Fake::new(&[]);
+        fake.icmp_errors.insert("10.0.0.2".parse().unwrap());
+        let mut hs = hosts(&["10.0.0.2"]);
+        let (totals, events) = collect(&mut fake, &mut hs, &cfg(Some(2)));
+        assert_eq!(names(&events, "icmperror").len(), 2);
+        assert_eq!(names(&events, "timeout").len(), 2);
+        assert_eq!((totals.other_icmp, hs[0].lost), (2, 2));
     }
 
     #[test]
@@ -769,6 +845,7 @@ mod tests {
                     bytes: 28,
                     mac: Some([2, 0, 0, 0, 0, 9]),
                     at: Instant::now(),
+                    icmp_error: None,
                 });
                 Ok(())
             }
@@ -806,6 +883,7 @@ mod tests {
                     bytes: 64,
                     mac: None,
                     at: Instant::now(),
+                    icmp_error: None,
                 });
                 Ok(())
             }
@@ -860,6 +938,7 @@ mod tests {
                             bytes: 64,
                             mac: None,
                             at: Instant::now(),
+                            icmp_error: None,
                         });
                         Ok(())
                     }
@@ -910,6 +989,7 @@ mod tests {
                     mac: None,
                     // Late enough that the next ping is sent first.
                     at: Instant::now() + Duration::from_millis(60),
+                    icmp_error: None,
                 });
                 Ok(())
             }
