@@ -84,6 +84,91 @@ fn icmp_errors_match_fping() {
     }
 }
 
+/// fping and fping-rs in a namespace where loopback sends every packet
+/// twice, so each ping to it gets four replies, and 192.0.2.1 goes to a
+/// dummy interface, so the run lasts long enough for all of them. Returns
+/// exit code, stdout and stderr, with times masked.
+fn duplicate_run(tool: &str, args: &[&str]) -> (Option<i32>, String, String) {
+    let script = r#"
+        ip link set lo up
+        tc qdisc add dev lo root netem duplicate 100% delay 5ms || exit 77
+        ip link add d0 type dummy && ip link set d0 up
+        ip addr add 192.0.2.254/24 dev d0
+        echo "0 0" > /proc/sys/net/ipv4/ping_group_range
+        tool=$1; shift
+        exec "$tool" "$@"
+    "#;
+    let o = Command::new("unshare")
+        .args(["-rn", "sh", "-c", script, "sh", tool])
+        .args(args)
+        .output()
+        .unwrap();
+    let mask = |b: &[u8]| {
+        String::from_utf8_lossy(b)
+            .lines()
+            .map(|l| {
+                l.split(' ')
+                    .map(|w| {
+                        if w.contains('.') && w.parse::<f64>().is_ok() {
+                            "N"
+                        } else {
+                            w
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            })
+            .map(|l| match l.find("min/avg/max") {
+                Some(i) => l[..i].to_string(),
+                None => l,
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    (o.status.code(), mask(&o.stdout), mask(&o.stderr))
+}
+
+/// Duplicate replies are reported as fping reports them, in the modes
+/// where fping reports them, and -s counts them as fping does.
+#[test]
+#[ignore = "needs fping and unprivileged user namespaces; run with --ignored"]
+fn duplicates_match_fping() {
+    if !have_fping() {
+        eprintln!("skipping: fping is not installed");
+        return;
+    }
+    if duplicate_run("true", &[]).0 == Some(77) {
+        eprintln!("skipping: netem not available");
+        return;
+    }
+    for args in [
+        "-t 300 -r 0 127.0.0.1 ::1 192.0.2.1",
+        "-q -t 300 -r 0 127.0.0.1 192.0.2.1",
+        "-A -n -t 300 -r 0 127.0.0.1 192.0.2.1",
+        "-c 2 -p 100 -t 300 -q 127.0.0.1 192.0.2.1",
+        "-C 2 -p 100 -t 300 -q 127.0.0.1 192.0.2.1",
+        "-a -c 2 -p 100 -t 300 127.0.0.1 192.0.2.1",
+    ] {
+        let args: Vec<&str> = args.split_whitespace().collect();
+        let want = duplicate_run("fping", &args);
+        let got = duplicate_run(env!("CARGO_BIN_EXE_fping-rs"), &args);
+        assert!(want.2.contains("duplicate for [0]"), "{args:?}: {want:?}");
+        assert_eq!(got, want, "{args:?}");
+    }
+    let received = |(_, _, err): (Option<i32>, String, String)| {
+        err.lines()
+            .find(|l| l.to_lowercase().contains("replies received"))
+            .and_then(|l| l.split_whitespace().next().map(str::to_string))
+    };
+    let args = ["-s", "-q", "-t", "300", "-r", "0", "127.0.0.1", "192.0.2.1"];
+    let want = received(duplicate_run("fping", &args));
+    assert_eq!(want.as_deref(), Some("4"));
+    assert_eq!(
+        received(duplicate_run(env!("CARGO_BIN_EXE_fping-rs"), &args)),
+        want
+    );
+}
+
 /// Every case counts, so a fake fping that never matches must fail the run.
 #[test]
 #[ignore = "needs unprivileged user namespaces; run with --ignored"]

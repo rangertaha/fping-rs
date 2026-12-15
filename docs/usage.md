@@ -37,6 +37,8 @@ ICMP Host Unreachable from 198.51.100.1 for ICMP Echo sent to 198.51.100.7
 198.51.100.7 : xmt/rcv/%loss = 2/0/100%
 ```
 
+When more than one reply comes back for a ping, the extra ones are printed to stderr like fping prints them, `127.0.0.1 : duplicate for [0], 64 bytes, 10.1 ms`, and aren't counted as replies. `-s` counts them in "replies received" like fping, and `--json` as `duplicates`.
+
 `-a` and `-u` print only the alive or unreachable names, one per line. In count mode they hide the per-ping lines instead, like fping.
 
 ```
@@ -73,6 +75,7 @@ $ fping-rs --json -c 2 -p 100 127.0.0.1
   "mode": "icmp",
   "summary": {
     "alive": 1,
+    "duplicates": 0,
     "elapsed_ms": 101.34,
     "other_icmp": 0,
     "received": 2,

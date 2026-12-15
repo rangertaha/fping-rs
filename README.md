@@ -105,6 +105,8 @@ ICMP Host Unreachable from 198.51.100.1 for ICMP Echo sent to 198.51.100.7
 198.51.100.7 : xmt/rcv/%loss = 2/0/100%
 ```
 
+When more than one reply comes back for a ping, the extra ones are printed to stderr like fping prints them, `127.0.0.1 : duplicate for [0], 64 bytes, 10.1 ms`, and aren't counted as replies. `-s` counts them in "replies received" like fping, and `--json` as `duplicates`.
+
 `-a` and `-u` print only the alive or unreachable names, one per line. In count mode they hide the per-ping lines instead, like fping.
 
 ```
@@ -141,6 +143,7 @@ $ fping-rs --json -c 2 -p 100 127.0.0.1
   "mode": "icmp",
   "summary": {
     "alive": 1,
+    "duplicates": 0,
     "elapsed_ms": 101.34,
     "other_icmp": 0,
     "received": 2,
@@ -297,6 +300,8 @@ Differences on purpose:
 * `-g` and ranges are limited to 1048576 addresses. fping will expand a /8.
 * fping-rs prints a note on stderr when it falls back to raw sockets.
 * In loop mode fping 5.1 still prints the per-ping lines with `-q` or `-x`. fping-rs hides them, as fping's man page describes.
+* Duplicate replies are printed in every mode. fping 5.1 doesn't print them in count mode when it prints the per-ping lines.
+* In loop mode fping 5.1 counts a duplicate reply as another reply, so it can show more replies than pings sent. fping-rs prints the duplicate line and leaves it out of the per-target counts, as in the other modes.
 * `-m` pings each address once. fping 5.1 can list an address twice when the resolver returns it more than once.
 * Errors setting up the sockets (`-S`, `-I`, `-k`) have their own wording and exit with 4. fping exits with 1 for a bad `-I`.
 * `-O` takes 0 to 255, `-b` at most 65000, and `-t` and `-p` at least 1. fping takes larger or zero values.
