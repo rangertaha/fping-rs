@@ -14,6 +14,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and IPv6. `-q` hides them.
 - `-s` counts them on an "other ICMP received" line, and `--json` as
   `other_icmp` in the summary.
+- Duplicate replies are printed to stderr like fping prints them, "duplicate
+  for [0]", in every mode. `-s` counts them in "replies received" like fping,
+  and `--json` as `duplicates` in the summary.
 
 ### Changed
 
@@ -40,6 +43,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Name lookup errors are worded like fping's in the static musl build too,
   for example "Name or service not known" instead of "Name does not
   resolve".
+- Replies that come back after their ping timed out are counted in the `-s`
+  "replies received" line like fping, and as `late` in `--json`.
+- An empty target list from a file or stdin exits with 1 and no output, like
+  fping, instead of a usage error and 3.
+- `-l` with `-a` or `-u` prints the per-ping lines like fping, instead of
+  nothing until Ctrl-C.
 
 ## [0.1.0] - 2026-12-12
 
