@@ -247,6 +247,8 @@ pub struct Totals {
     pub other_icmp: u64,
     /// Replies to pings that were already answered. Not in `received`.
     pub duplicates: u64,
+    /// Replies that came after their ping was given up on. Not in `received`.
+    pub late: u64,
     pub min: Option<Duration>,
     pub max: Option<Duration>,
     pub sum: Duration,
@@ -275,15 +277,17 @@ struct Probe {
     deadline: Instant,
 }
 
-/// A ping that got its reply, kept to spot duplicates of the reply.
-struct Answered {
+/// A ping that got its reply or was given up on, kept to spot duplicate
+/// and late replies.
+struct Finished {
     host: usize,
     ping: u32,
     sent: Instant,
+    answered: bool,
 }
 
 /// Like fping, a reply more than this long after its ping isn't matched to it.
-const DUPLICATE_WINDOW: Duration = Duration::from_secs(10);
+const MATCH_WINDOW: Duration = Duration::from_secs(10);
 
 /// Pings the hosts until each is done, or until `signals` asks to stop.
 /// `on_snapshot` is called when `signals` asks for interim statistics, with
@@ -302,7 +306,7 @@ pub fn run<T: Transport>(
     let mut sends: BinaryHeap<Reverse<(Instant, usize)>> = BinaryHeap::new();
     let mut deadlines: BinaryHeap<Reverse<(Instant, u16)>> = BinaryHeap::new();
     let mut probes: HashMap<u16, Probe> = HashMap::new();
-    let mut answered: HashMap<u16, Answered> = HashMap::new();
+    let mut finished: HashMap<u16, Finished> = HashMap::new();
     let mut by_addr: HashMap<IpAddr, Vec<usize>> = HashMap::new();
     let mut next_seq: u16 = 0;
     let mut last_send: Option<Instant> = None;
@@ -380,6 +384,15 @@ pub fn run<T: Transport>(
                 continue;
             }
             let p = probes.remove(&seq).unwrap();
+            finished.insert(
+                seq,
+                Finished {
+                    host: p.host,
+                    ping: p.ping,
+                    sent: p.sent,
+                    answered: false,
+                },
+            );
             let h = &mut hosts[p.host];
             h.pending.retain(|&s| s != seq);
             totals.timeouts += 1;
@@ -436,7 +449,7 @@ pub fn run<T: Transport>(
             }
             let seq = next_seq;
             next_seq = next_seq.wrapping_add(1);
-            answered.remove(&seq);
+            finished.remove(&seq);
 
             let h = &mut hosts[i];
             h.next_send = None;
@@ -555,19 +568,25 @@ pub fn run<T: Transport>(
                 }
             };
             let Some(p) = probes.get(&seq) else {
-                // Like fping, a duplicate reply is reported, and counted
-                // apart from the replies.
-                let Some(a) = answered.get(&seq) else {
+                // Like fping, a duplicate reply is reported, and it and a
+                // reply that came too late are counted apart from the
+                // replies.
+                let Some(f) = finished.get(&seq) else {
                     continue;
                 };
-                let rtt = reply.at.saturating_duration_since(a.sent);
-                let h = &hosts[a.host];
-                if same_addr(h.addr, reply.from) && rtt < DUPLICATE_WINDOW {
+                let rtt = reply.at.saturating_duration_since(f.sent);
+                let h = &hosts[f.host];
+                if !same_addr(h.addr, reply.from) || rtt >= MATCH_WINDOW {
+                    continue;
+                }
+                if !f.answered {
+                    totals.late += 1;
+                } else {
                     totals.duplicates += 1;
                     on_event(
                         h,
                         Event::Duplicate {
-                            ping: a.ping,
+                            ping: f.ping,
                             bytes: reply.bytes,
                             rtt,
                         },
@@ -579,16 +598,15 @@ pub fn run<T: Transport>(
                 continue;
             }
             let p = probes.remove(&seq).unwrap();
-            if reply.seq.is_some() {
-                answered.insert(
-                    seq,
-                    Answered {
-                        host: p.host,
-                        ping: p.ping,
-                        sent: p.sent,
-                    },
-                );
-            }
+            finished.insert(
+                seq,
+                Finished {
+                    host: p.host,
+                    ping: p.ping,
+                    sent: p.sent,
+                    answered: true,
+                },
+            );
             let rtt = reply.at.saturating_duration_since(p.sent);
             let h = &mut hosts[p.host];
             h.pending.retain(|&s| s != seq);
@@ -617,7 +635,17 @@ pub fn run<T: Transport>(
                 }
                 None => {
                     for s in h.pending.drain(..) {
-                        probes.remove(&s);
+                        if let Some(p) = probes.remove(&s) {
+                            finished.insert(
+                                s,
+                                Finished {
+                                    host: p.host,
+                                    ping: p.ping,
+                                    sent: p.sent,
+                                    answered: false,
+                                },
+                            );
+                        }
                     }
                     h.next_send = None;
                     h.done = true;
@@ -655,6 +683,8 @@ mod tests {
         icmp_errors: HashSet<IpAddr>,
         /// Extra copies of each reply.
         duplicates: usize,
+        /// How long each reply takes to come back.
+        delay: Duration,
     }
 
     impl Fake {
@@ -668,6 +698,7 @@ mod tests {
                 fail: HashSet::new(),
                 icmp_errors: HashSet::new(),
                 duplicates: 0,
+                delay: Duration::ZERO,
             }
         }
     }
@@ -707,7 +738,7 @@ mod tests {
                     seq: self.use_seq.then_some(seq),
                     bytes: 64,
                     mac: (!self.use_seq).then_some([2, 0, 0, 0, 0, 1]),
-                    at: Instant::now(),
+                    at: Instant::now() + self.delay,
                     icmp_error: None,
                 };
                 self.queue.push_back(reply.clone());
@@ -726,10 +757,14 @@ mod tests {
         }
 
         fn wait(&mut self, timeout: Duration) -> io::Result<Vec<Reply>> {
-            if self.queue.is_empty() {
+            let now = Instant::now();
+            let (ready, later): (VecDeque<Reply>, VecDeque<Reply>) =
+                self.queue.drain(..).partition(|r| r.at <= now);
+            self.queue = later;
+            if ready.is_empty() {
                 std::thread::sleep(timeout.min(Duration::from_millis(5)));
             }
-            Ok(self.queue.drain(..).collect())
+            Ok(ready.into())
         }
     }
 
@@ -841,6 +876,36 @@ mod tests {
         assert_eq!(seen, vec![(0, 64), (1, 64), (2, 64)]);
         assert_eq!((totals.received, totals.duplicates), (3, 3));
         assert_eq!((hs[0].sent, hs[0].received, hs[0].loss_pct()), (3, 3, 0));
+    }
+
+    /// Like fping, a reply that comes after its ping timed out is counted
+    /// apart from the replies, for -s.
+    #[test]
+    fn late_replies_counted_apart() {
+        let mut fake = Fake::new(&["10.0.0.1"]);
+        fake.delay = Duration::from_millis(40);
+        let mut hs = hosts(&["10.0.0.1"]);
+        let mut c = cfg(Some(2));
+        c.period = Duration::from_millis(60);
+        c.timeout = Duration::from_millis(20);
+        // The first reply comes 20 ms late, the second after the run.
+        let (totals, events) = collect(&mut fake, &mut hs, &c);
+        assert_eq!(names(&events, "timeout").len(), 2);
+        assert!(names(&events, "duplicate").is_empty());
+        assert_eq!((totals.received, totals.late, totals.duplicates), (0, 1, 0));
+        assert_eq!((hs[0].received, hs[0].lost), (0, 2));
+
+        // In the default mode too, also for a retry the host was answered
+        // before.
+        let mut fake = Fake::new(&["10.0.0.1"]);
+        fake.delay = Duration::from_millis(40);
+        let mut hs = hosts(&["10.0.0.1"]);
+        let mut c = cfg(None);
+        c.timeout = Duration::from_millis(30);
+        c.backoff = 2.0;
+        let (totals, events) = collect(&mut fake, &mut hs, &c);
+        assert_eq!(names(&events, "alive"), vec!["10.0.0.1"]);
+        assert_eq!((totals.received, totals.late), (1, 1));
     }
 
     #[test]
