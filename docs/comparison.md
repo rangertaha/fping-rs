@@ -41,7 +41,7 @@ Options from fping releases after 5.1: `-k`/`--fwmark` works, and `--check-sourc
 
 ## Side by side
 
-[`scripts/compare.sh`](https://github.com/rangertaha/fping-rs/blob/main/scripts/compare.sh) (or `make compare`) runs fping 5.1 and fping-rs with the same arguments and compares stdout, stderr and exit codes, with timings and timestamps masked. It runs both inside a throwaway network namespace, so only loopback and TEST-NET-1 (routed to a dummy interface) are used. Loop mode cases get a SIGINT after 1.05 seconds. Last run: 76 cases the same, 15 known differences.
+[`scripts/compare.sh`](https://github.com/rangertaha/fping-rs/blob/main/scripts/compare.sh) (or `make compare`) runs fping 5.1 and fping-rs with the same arguments and compares stdout, stderr and exit codes, with timings and timestamps masked. It runs both inside a throwaway network namespace, so only loopback and TEST-NET-1 (routed to a dummy interface) are used. Loop mode cases get a SIGINT after 1.05 seconds. Last run: 78 cases the same, 15 known differences.
 
 ```
 127.0.0.1 ::1 localhost                          exit 0/0  same
@@ -131,6 +131,8 @@ Options from fping releases after 5.1: `-k`/`--fwmark` works, and `--check-sourc
 -l -p 400 -t 100 127.0.0.1 192.0.2.1             exit 1/1  same
 -l -o -p 400 -t 100 192.0.2.1                    exit 1/1  same
 -l -D -p 400 127.0.0.1                           exit 0/0  same
+-l -a -p 400 127.0.0.1                           exit 0/0  same
+-l -u -p 400 -t 100 127.0.0.1 192.0.2.1          exit 1/1  same
 -l -s -p 400 127.0.0.1                           exit 0/0  differs (known)
 -l -q -p 400 127.0.0.1                           exit 0/0  differs (known)
 -x 1 -l -p 400 127.0.0.1                         exit 0/0  differs (known)

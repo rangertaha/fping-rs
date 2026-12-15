@@ -107,7 +107,7 @@ ICMP Host Unreachable from 198.51.100.1 for ICMP Echo sent to 198.51.100.7
 
 When more than one reply comes back for a ping, the extra ones are printed to stderr like fping prints them, `127.0.0.1 : duplicate for [0], 64 bytes, 10.1 ms`, and aren't counted as replies. `-s` counts them in "replies received" like fping, and `--json` as `duplicates`. Replies that come back after their ping timed out aren't printed, but are counted the same way, as `late` in `--json`.
 
-`-a` and `-u` print only the alive or unreachable names, one per line. In count mode they hide the per-ping lines instead, like fping.
+`-a` and `-u` print only the alive or unreachable names, one per line. In count mode they hide the per-ping lines instead, and loop mode ignores them, like fping.
 
 ```
 $ fping-rs -u -t 100 -r 1 127.0.0.1 192.0.2.1 192.0.2.2
@@ -286,7 +286,7 @@ Options from fping releases after 5.1: `-k`/`--fwmark` works, and `--check-sourc
 
 ## Compared with fping
 
-`scripts/compare.sh` (or `make compare`) runs fping 5.1 and fping-rs with the same arguments and compares stdout, stderr and exit codes, with timings and timestamps masked. It runs both inside a throwaway network namespace, so only loopback and TEST-NET-1 (routed to a dummy interface) are used. It covers every fping 5.1 option. Last run: 76 cases the same, 15 known differences. The full list is in the [docs](https://rangertaha.github.io/fping-rs/comparison.html).
+`scripts/compare.sh` (or `make compare`) runs fping 5.1 and fping-rs with the same arguments and compares stdout, stderr and exit codes, with timings and timestamps masked. It runs both inside a throwaway network namespace, so only loopback and TEST-NET-1 (routed to a dummy interface) are used. It covers every fping 5.1 option. Last run: 78 cases the same, 15 known differences. The full list is in the [docs](https://rangertaha.github.io/fping-rs/comparison.html).
 
 The same count mode run with each tool:
 
