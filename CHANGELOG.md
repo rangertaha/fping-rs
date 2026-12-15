@@ -31,6 +31,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   instead of only the address.
 - `-x` prints nothing and the exit code is 2 when no target resolves, like
   fping, instead of "Not enough hosts reachable" and 1.
+- `-4` and `-6` are passed to the resolver like fping does, so names resolve
+  and fail the same way, with the resolver's error messages.
 
 ## [0.1.0] - 2026-12-12
 
