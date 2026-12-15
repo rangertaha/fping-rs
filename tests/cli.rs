@@ -322,6 +322,19 @@ fn address_not_found_exit_2() {
     assert!(stderr(&o).contains("::1: "));
 }
 
+/// Like fping, -x has nothing to say when no target resolved.
+#[test]
+fn reachable_without_targets_exit_2() {
+    for args in [
+        &["-x", "1", "-4", "::1"][..],
+        &["-x", "1", "-c", "1", "-q", "-4", "::1"],
+    ] {
+        let o = run(args);
+        assert_eq!(o.status.code(), Some(2), "{args:?}: {}", stderr(&o));
+        assert_eq!(stdout(&o), "", "{args:?}");
+    }
+}
+
 /// The limit applies to the whole list, not just to each block.
 #[test]
 fn too_many_targets_exit_3() {
