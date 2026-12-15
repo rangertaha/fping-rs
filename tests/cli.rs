@@ -253,7 +253,6 @@ fn invalid_args_exit_3() {
         &["127.0.0.5-127.0.0.1"],
         &["-a", "-u", "127.0.0.1"],
         &["-B", "0.5", "127.0.0.1"],
-        &[],
     ] {
         let o = run(args);
         assert_eq!(o.status.code(), Some(3), "args {args:?}: {}", stderr(&o));
@@ -413,16 +412,32 @@ fn bad_target_specs_exit_3() {
     assert!(stderr(&o).contains("-g needs a CIDR block or range"));
 }
 
+/// Like fping, an empty target list ends the run with exit 1 and no
+/// output, from a file or from stdin.
 #[test]
-fn empty_target_file_exit_3() {
+fn empty_target_list_exit_1() {
     let dir = test_dir("empty");
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("hosts.txt");
     std::fs::write(&path, "# nothing here\n\n").unwrap();
-    let o = run(&["-f", path.to_str().unwrap()]);
+    let path = path.to_str().unwrap();
+    for args in [
+        vec!["-f", path],
+        vec!["-s", "-f", path],
+        vec!["-x", "1", "-f", path],
+        vec!["-c", "1", "-f", path],
+    ] {
+        let o = run(&args);
+        assert_eq!(o.status.code(), Some(1), "{args:?}");
+        assert_eq!((stdout(&o), stderr(&o)), (String::new(), String::new()));
+    }
+    let o = Command::new(env!("CARGO_BIN_EXE_fping-rs"))
+        .stdin(std::fs::File::open(path).unwrap())
+        .output()
+        .unwrap();
     std::fs::remove_dir_all(&dir).unwrap();
-    assert_eq!(o.status.code(), Some(3));
-    assert_eq!(stderr(&o), "fping-rs: no targets given (see --help)\n");
+    assert_eq!(o.status.code(), Some(1));
+    assert_eq!((stdout(&o), stderr(&o)), (String::new(), String::new()));
 }
 
 #[test]
