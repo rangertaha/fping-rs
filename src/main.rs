@@ -313,7 +313,9 @@ fn run(cli: Cli) -> Result<u8> {
         }
     }
 
-    if let Some(n) = cli.reachable {
+    // Like fping, when no target resolved there's nothing to judge: no -x
+    // line, and the exit code says why.
+    if let Some(n) = cli.reachable.filter(|_| !hosts.is_empty()) {
         let enough = counts.alive >= n as usize;
         if !cli.json {
             let not = if enough { "Enough" } else { "Not enough" };

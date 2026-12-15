@@ -29,6 +29,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   alive ones, like fping, instead of as each one times out.
 - `-A -n` shows a target given as a name as "name (address)", like fping,
   instead of only the address.
+- `-x` prints nothing and the exit code is 2 when no target resolves, like
+  fping, instead of "Not enough hosts reachable" and 1.
 
 ## [0.1.0] - 2026-12-12
 
