@@ -7,8 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-15
+
 ### Added
 
+- ICMP echo to many IPv4 and IPv6 hosts in parallel
+- Unprivileged ICMP sockets, with raw sockets as a fallback
+- ARP mode (`--arp`) for hosts on a local subnet
+- Targets from arguments, CIDR blocks, start-end ranges, files and stdin
+- Every fping 5.1 option: `-4`, `-6`, `-a`, `-A`, `-b`, `-B`, `-c`, `-C`, `-d`, `-D`, `-e`, `-f`, `-g`, `-H`, `-i`, `-I`, `-l`, `-m`, `-M`, `-n`, `-N`, `-o`, `-O`, `-p`, `-q`, `-Q`, `-r`, `-R`, `-s`, `-S`, `-t`, `-T` (ignored), `-u`, `-v`, `-x`, with fping's long spellings like `--retry`, `--unreach` and `--iface`
+- `-k` (fwmark) and `--check-source` from newer fping versions; their other newer options stop with an error that names them
+- `-v` prints the version like fping does
+- `-q` hides per-target lines, per-ping results and errors, like fping
+- Count mode prints a line for each ping that times out, like fping
+- Count mode waits up to the `-p` period (at most 2000 ms) for replies unless `-t` is given, like fping
+- JSON output with `--json`
+- fping style exit codes
+- Man page and bash, zsh and fish completions
+- Debian and RPM packages for x86_64 and aarch64 that set CAP_NET_RAW on install, with a static musl binary so they install on any glibc version
+- Capabilities are dropped as soon as the sockets are open
+- Ctrl-C prints the results and summaries so far, and SIGQUIT prints interim counts, like fping
 - ICMP errors about a ping, like host unreachable, are printed to stderr like
   fping does, from ping sockets (through IP_RECVERR) and raw sockets, for IPv4
   and IPv6. `-q` hides them.
@@ -49,27 +67,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   fping, instead of a usage error and 3.
 - `-l` with `-a` or `-u` prints the per-ping lines like fping, instead of
   nothing until Ctrl-C.
-
-## [0.1.0] - 2026-12-12
-
-### Added
-
-- ICMP echo to many IPv4 and IPv6 hosts in parallel
-- Unprivileged ICMP sockets, with raw sockets as a fallback
-- ARP mode (`--arp`) for hosts on a local subnet
-- Targets from arguments, CIDR blocks, start-end ranges, files and stdin
-- Every fping 5.1 option: `-4`, `-6`, `-a`, `-A`, `-b`, `-B`, `-c`, `-C`, `-d`, `-D`, `-e`, `-f`, `-g`, `-H`, `-i`, `-I`, `-l`, `-m`, `-M`, `-n`, `-N`, `-o`, `-O`, `-p`, `-q`, `-Q`, `-r`, `-R`, `-s`, `-S`, `-t`, `-T` (ignored), `-u`, `-v`, `-x`, with fping's long spellings like `--retry`, `--unreach` and `--iface`
-- `-k` (fwmark) and `--check-source` from newer fping versions; their other newer options stop with an error that names them
-- `-v` prints the version like fping does
-- `-q` hides per-target lines, per-ping results and errors, like fping
-- Count mode prints a line for each ping that times out, like fping
-- Count mode waits up to the `-p` period (at most 2000 ms) for replies unless `-t` is given, like fping
-- JSON output with `--json`
-- fping style exit codes
-- Man page and bash, zsh and fish completions
-- Debian and RPM packages for x86_64 and aarch64 that set CAP_NET_RAW on install, with a static musl binary so they install on any glibc version
-- Capabilities are dropped as soon as the sockets are open
-- Ctrl-C prints the results and summaries so far, and SIGQUIT prints interim counts, like fping
 
 [Unreleased]: https://github.com/rangertaha/fping-rs/compare/v0.1.0...HEAD
 [0.1.0]: https://github.com/rangertaha/fping-rs/releases/tag/v0.1.0
