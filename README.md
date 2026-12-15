@@ -299,6 +299,9 @@ Differences on purpose:
 * The `-s` block says "ICMP Echo requests sent" and "replies received", and shows `-` instead of 0 when there were no replies.
 * ICMPv6 errors are printed like ICMP ones, for example "ICMPv6 Destination Unreachable (Address Unreachable) from 2001:db8::1 for ICMPv6 Echo Request sent to 2001:db8::7". fping 5.1 prints nothing for them.
 * `-g` and ranges are limited to 1048576 addresses. fping will expand a /8.
+* `-f` can be given together with targets on the command line, and both are pinged. fping prints its usage.
+* `-g` also takes IPv6 ranges and CIDR blocks. fping only takes IPv4 with `-g`.
+* A range or CIDR block given as a target is expanded without `-g`. fping tries to resolve it as a name.
 * fping-rs prints a note on stderr when it falls back to raw sockets.
 * In loop mode fping 5.1 still prints the per-ping lines with `-q` or `-x`. fping-rs hides them, as fping's man page describes.
 * Duplicate replies are printed in every mode. fping 5.1 doesn't print them in count mode when it prints the per-ping lines.
