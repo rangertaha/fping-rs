@@ -320,13 +320,27 @@ pub fn run<T: Transport>(
             }
         }
         // Like fping, stopping early gives up on the hosts still being
-        // retried, and in count mode leaves pings in flight unanswered.
+        // retried, and in count mode leaves the pings in flight out of the
+        // counts, as if they were never sent.
         if signals.stop_requested() {
             for h in hosts.iter_mut().filter(|h| !h.done) {
                 h.done = true;
                 h.next_send = None;
                 if cfg.count.is_none() {
                     on_event(h, Event::Unreachable);
+                    continue;
+                }
+                let mut in_flight: Vec<u32> = h
+                    .pending
+                    .iter()
+                    .filter_map(|seq| probes.get(seq).map(|p| p.ping))
+                    .collect();
+                h.sent -= in_flight.len() as u32;
+                // -C lists the pings in order: drop the ones at the end.
+                in_flight.sort_unstable();
+                while !h.rtts.is_empty() && in_flight.last() == Some(&(h.rtts.len() as u32 - 1)) {
+                    h.rtts.pop();
+                    in_flight.pop();
                 }
             }
             break;
@@ -1101,6 +1115,7 @@ mod tests {
         let mut hs = hosts(&["10.0.0.1", "10.0.0.2"]);
         let mut c = cfg(Some(1000));
         c.timeout = Duration::from_secs(5);
+        c.record_pings = true;
         let mut timeouts = 0;
         let totals = run(
             &mut t,
@@ -1112,9 +1127,15 @@ mod tests {
         )
         .unwrap();
         assert_eq!(timeouts, 0);
-        assert_eq!((hs[1].sent, hs[1].received, hs[1].lost), (2, 0, 0));
-        assert_eq!(hs[1].loss_pct(), 100);
-        assert!(hs[0].sent < 5 && totals.elapsed < Duration::from_secs(1));
+        // Like fping, the pings still in flight aren't counted.
+        assert_eq!((hs[1].sent, hs[1].received, hs[1].lost), (0, 0, 0));
+        assert_eq!(hs[1].loss_pct(), 0);
+        assert!(hs[1].rtts.is_empty(), "{:?}", hs[1].rtts);
+        assert_eq!((hs[0].sent, hs[0].received), (2, 2));
+        assert_eq!(hs[0].rtts.len(), 2);
+        // The -s totals still count every echo request sent.
+        assert_eq!(totals.sent, 4);
+        assert!(totals.elapsed < Duration::from_secs(1));
     }
 
     /// A snapshot shows the counts since the last one, which then start over.
