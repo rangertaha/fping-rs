@@ -18,11 +18,11 @@ const HEADER_LEN: usize = 8;
 /// Internet checksum (RFC 1071).
 pub fn checksum(data: &[u8]) -> u16 {
     let mut sum: u32 = 0;
-    let mut chunks = data.chunks_exact(2);
-    for c in &mut chunks {
-        sum += u16::from_be_bytes([c[0], c[1]]) as u32;
+    let (words, rest) = data.as_chunks::<2>();
+    for c in words {
+        sum += u16::from_be_bytes(*c) as u32;
     }
-    if let [last] = chunks.remainder() {
+    if let [last] = rest {
         sum += (*last as u32) << 8;
     }
     while sum > 0xffff {
