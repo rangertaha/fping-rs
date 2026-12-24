@@ -5,8 +5,8 @@
 Download the .deb or .rpm for x86_64 or aarch64 from the [Releases](https://github.com/rangertaha/fping-rs/releases) page. Both hold a static musl binary, so they don't depend on the system's glibc version.
 
 ```bash
-sudo apt install ./fping-rs_0.1.0-1_amd64.deb      # or _arm64.deb
-sudo dnf install ./fping-rs-0.1.0-1.x86_64.rpm     # or .aarch64.rpm
+sudo apt install ./fping-rs_0.1.1-1_amd64.deb      # or _arm64.deb
+sudo dnf install ./fping-rs-0.1.1-1.x86_64.rpm     # or .aarch64.rpm
 ```
 
 Both install the binary to `/usr/bin/fping-rs`, a man page, bash, zsh and fish completions, and docs in `/usr/share/doc/fping-rs`. After install they run `setcap cap_net_raw+ep /usr/bin/fping-rs` if `setcap` is available, so ARP mode and raw ICMP sockets work without root.

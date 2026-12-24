@@ -45,8 +45,8 @@ ARP mode always needs CAP_NET_RAW (or root), because it uses a packet socket.
 From the [Releases](https://github.com/rangertaha/fping-rs/releases) page, install the .deb or .rpm for x86_64 or aarch64. Both hold a static binary, so they install on any distribution release, and both run `setcap cap_net_raw+ep /usr/bin/fping-rs` after install if `setcap` is available.
 
 ```bash
-sudo apt install ./fping-rs_0.1.0-1_amd64.deb      # or _arm64.deb
-sudo dnf install ./fping-rs-0.1.0-1.x86_64.rpm     # or .aarch64.rpm
+sudo apt install ./fping-rs_0.1.1-1_amd64.deb      # or _arm64.deb
+sudo dnf install ./fping-rs-0.1.1-1.x86_64.rpm     # or .aarch64.rpm
 ```
 
 There's also a static musl tarball for each architecture with the man page and completions.
@@ -309,7 +309,7 @@ Differences on purpose:
 * `-m` pings each address once. fping 5.1 can list an address twice when the resolver returns it more than once.
 * Errors setting up the sockets (`-S`, `-I`, `-k`) have their own wording and exit with 4. fping exits with 1 for a bad `-I`.
 * `-O` takes 0 to 255, `-b` at most 65000, and `-t` and `-p` at least 1. fping takes larger or zero values.
-* `-v` prints "fping-rs: Version 0.1.0".
+* `-v` prints "fping-rs: Version 0.1.1".
 * The fping options added after 5.1 listed above, apart from `-k` and `--check-source`, aren't supported.
 * `--json`, `--arp` and `--raw` are new.
 
