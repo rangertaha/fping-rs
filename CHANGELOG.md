@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-24
+
+First release with packages. 0.1.0 was tagged, but its packages were never built. The features are
+listed under 0.1.0 in the [changelog](https://github.com/rangertaha/fping-rs/blob/main/CHANGELOG.md).
+
+### Changed
+
+- `make` without a target lists the targets.
+
 ## [0.1.0] - 2026-12-15
 
 ### Added
@@ -68,5 +77,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `-l` with `-a` or `-u` prints the per-ping lines like fping, instead of
   nothing until Ctrl-C.
 
-[Unreleased]: https://github.com/rangertaha/fping-rs/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/rangertaha/fping-rs/compare/v0.1.1...HEAD
+[0.1.1]: https://github.com/rangertaha/fping-rs/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/rangertaha/fping-rs/releases/tag/v0.1.0

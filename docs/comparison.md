@@ -160,6 +160,6 @@ Differences on purpose:
 * `-m` pings each address once. fping 5.1 can list an address twice when the resolver returns it more than once.
 * Errors setting up the sockets (`-S`, `-I`, `-k`) have their own wording and exit with 4. fping exits with 1 for a bad `-I`.
 * `-O` takes 0 to 255, `-b` at most 65000, and `-t` and `-p` at least 1. fping takes larger or zero values.
-* `-v` prints "fping-rs: Version 0.1.0".
+* `-v` prints "fping-rs: Version 0.1.1".
 * The fping options added after 5.1 listed above, apart from `-k` and `--check-source`, aren't supported.
 * `--json`, `--arp` and `--raw` are new.
